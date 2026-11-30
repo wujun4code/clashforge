@@ -108,6 +108,7 @@ jobs:
           python3 tests/e2e/test_clashforgectl_reset.py
           python3 tests/e2e/test_upgrade_dependencies.py
           python3 tests/e2e/test_upgrade_helper_source.py
+          python3 tests/e2e/test_upgrade_cli_installers.py
           python3 tests/e2e/vm/test_transparent_https.py
           python3 tests/e2e/test_mihomo_download.py
           python3 tests/e2e/test_probe_contract.py
@@ -128,6 +129,17 @@ jobs:
         run: |
           python3 .github/scripts/download-mihomo.py mihomo-linux-amd64-compatible /tmp/mihomo
           echo 'MIHOMO_VER=v1.19.32' >> "$GITHUB_ENV"
+
+      - name: Test and build isolated guest LAN client
+        working-directory: tests/e2e/vm/lanclient
+        run: |
+          CGO_ENABLED=0 go test -mod=readonly -count=1 ./...
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/lan-client" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-lan-client
+          path: ${{ runner.temp }}/lan-client
+          retention-days: 1
 
       - name: Package IPK
         id: pkg
@@ -458,6 +470,17 @@ jobs:
           done
           echo "Pre-seeded ${seeded}/3 geodata files"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-lan-client
+          path: ${{ runner.temp }}/e2e-lan
+      - name: Attach independent client to the guest LAN zone
+        run: |
+          _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
+          _ssh 'cat > /tmp/e2e-lan-client && chmod 700 /tmp/e2e-lan-client' < "$RUNNER_TEMP/e2e-lan/lan-client"
+          _ssh 'cat > /tmp/e2e-lan-link.sh' < tests/e2e/vm/lan-link.sh
+          _ssh 'sh /tmp/e2e-lan-link.sh prepare'
+
       # ── Scenario 1/2: dnsmasq_mode=upstream ──────────────────────────────────
       - name: "[Scenario 1/2] dnsmasq_mode=upstream"
         uses: ./.github/actions/e2e-scenario
@@ -510,7 +533,7 @@ jobs:
           reuse_subscription: 'true'
           scenario_label: 'Scenario 2/2 — dnsmasq_mode=replace'
 
-      - name: "[TUN] IPv4/fw4 startup, strict core DNS and router-originated transparent HTTPS"
+      - name: "[TUN] IPv4/fw4 startup, core DNS and independent LAN DNS/HTTPS"
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'command -v dig >/dev/null || { echo "TUN scenario requires bind-dig in the VM image" >&2; exit 1; }; test -c /dev/net/tun || { echo "TUN driver/device missing in VM; test will not manufacture it" >&2; exit 1; }'
@@ -569,4 +592,9 @@ jobs:
           [ "$FINAL_IP" = "$BASELINE" ] \
             && echo "| 网络状态 | ✅ 已还原 |"   >> "$GITHUB_STEP_SUMMARY" \
             || echo "| 网络状态 | ⚠️ IP 未还原（$FINAL_IP_MASKED ≠ $BASELINE_MASKED）|" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release and verify guest-only LAN fixture
+        if: always() && steps.vm.outputs.verified == 'true'
+        run: |
+          ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 'if test -d /tmp/e2e-lanclient-owned; then sh /tmp/e2e-lan-link.sh cleanup; fi'
 

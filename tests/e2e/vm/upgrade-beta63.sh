@@ -35,9 +35,31 @@ wait_version() {
 package_version() { opkg status clashforge | awk '$1 == "Version:" {print $2}'; }
 policy_state() { nft list tables && ip -4 rule show && uci export dhcp; }
 identity() {
-    p=$(pidof clashforge) || return 1
-    case "$p" in ''|*[!0-9]*) return 1 ;; esac
-    awk '{print $1, $22}' "/proc/$p/stat"
+    case "$1" in ''|0|*[!0-9]*) return 1 ;; esac
+    [ "$(readlink "/proc/$1/exe")" = "$2" ] && kill -0 "$1" && awk 'NF>=22 && $3!="Z" {print $1, $22; ok=1} END{exit !ok}' "/proc/$1/stat"
+}
+core_identity() { identity "$(api | jsonfilter -e '@.data.core.pid')" /usr/bin/mihomo-clashforge; }
+owns_mixed_listener() {
+    pid=$1; port_hex=$(printf '%04X' "$2") || return 1
+    set -- /proc/net/tcp; [ ! -r /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
+    sockets=$(awk -v p=":$port_hex" '$4=="0A" && substr($2,length($2)-4)==p {print "socket:["$10"]"}' "$@") || return 1
+    [ -n "$sockets" ] || return 1
+    for fd in /proc/"$pid"/fd/*; do
+        link=$(readlink "$fd" 2>/dev/null) || continue
+        case "$link" in socket:*) printf '%s\n' "$sockets" | grep -Fqx "$link" && return 0 ;; esac
+    done
+    return 1
+}
+service_traffic() {
+    mixed=$(curl -q --noproxy '*' -fsS --max-time 3 http://127.0.0.1:7777/api/v1/config | jsonfilter -e '@.data.ports.mixed') || return 1
+    case "$mixed" in ''|*[!0-9]*) return 1 ;; esac
+    live=$(core_identity) || return 1
+    owns_mixed_listener "${live%% *}" "$mixed" || return 1
+    # A new TLS connection must CONNECT through the port of the managed core;
+    # unlike the post-upgrade transparency probes, this historical fixture is
+    # deliberately a DIRECT exit through a working mixed proxy.
+    observed=$(curl -q --noproxy '' --proxy "http://127.0.0.1:$mixed" -4fsS --max-time 20 https://api.ipify.org/) || return 1
+    [ -n "$observed" ] && [ "$observed" = "$(cat /tmp/cf-snapshot/direct-ip)" ]
 }
 
 # Exercise real version discovery, arch selection, download and package staging;
@@ -59,14 +81,20 @@ opkg install --force-downgrade /tmp/e2e-beta63.ipk >"$work/bootstrap.log" 2>&1 |
 rm -f /tmp/e2e-beta63.ipk
 wait_version "$old"
 [ "$(package_version)" = "${old#v}" ] || fail 'wrong baseline package'
+# Make a real, offline-configurable beta.63 core owner via its public Setup API.
+# No private subscription or weakened lifecycle scenario is used for this gate.
+curl -q --noproxy '*' -fsS --max-time 90 -H 'Content-Type: application/json' \
+    -d '{"source":{"type":"yaml","yaml":"rules:\n  - MATCH,DIRECT\n"},"dns":{"enable":false,"dnsmasq_mode":"none","apply_on_start":false},"network":{"mode":"none","firewall_backend":"none","apply_on_start":false}}' \
+    http://127.0.0.1:7777/api/v1/core/apply >"$work/old-apply" || fail 'beta.63 core apply failed'
+grep -q '"success":true' "$work/old-apply" || fail 'beta.63 did not activate test source'
 # A real, harmless, nondefault setting survives legitimate TOML reserialization.
 awk '/^[[:space:]]*\[/{logsec=($0 ~ /^[[:space:]]*\[log\][[:space:]]*$/); if(logsec){seen++; print; print "max_size_mb = 37"; next}}
     logsec && /^[[:space:]]*max_size_mb[[:space:]]*=/{next}
     {print} END{if(seen>1)exit 1; if(!seen)print "\n[log]\nmax_size_mb = 37"}' /etc/metaclash/config.toml >"$work/config.fixture" || fail 'cannot mark beta.63 log setting'
 cat "$work/config.fixture" > /etc/metaclash/config.toml
-daemon_before=$(identity) || fail 'baseline daemon identity'
-core_before=$(api | jsonfilter -e '@.data.core.pid')
-case "$core_before" in ''|*[!0-9]*) fail 'baseline core PID unreadable' ;; esac
+daemon_before=$(identity "$(pidof clashforge)" /usr/bin/clashforge) || fail 'baseline daemon identity'
+core_before=$(core_identity) || fail 'beta.63 core is not a live managed process'
+service_traffic || fail 'beta.63 mixed proxy did not carry HTTPS before failed upgrade'
 sha256sum /etc/metaclash/config.toml >"$work/config.before"
 policy_state >"$work/policy.before" || fail 'could not snapshot guest routing/DNS state'
 
@@ -109,8 +137,9 @@ if PATH="$work/bin:$PATH" ip -N -d -o rule show >/dev/null 2>&1; then fail 'fixt
 upgrade() { E2E_BLOCK_DEP=$1 PATH="$work/bin:$PATH" sh "$ctl" upgrade --base-url "$mirror" --yes; }
 if upgrade 1 >"$work/negative.log" 2>&1; then fail 'denied dependency reported success'; fi
 [ -f "$work/denied" ] || fail 'failure did not reach ip-full install'
-[ "$(identity)" = "$daemon_before" ] || fail 'old daemon interrupted'
-[ "$(api | jsonfilter -e '@.data.core.pid')" = "$core_before" ] || fail 'old core interrupted'
+[ "$(identity "$(pidof clashforge)" /usr/bin/clashforge)" = "$daemon_before" ] || fail 'old daemon interrupted'
+[ "$(core_identity)" = "$core_before" ] || fail 'old core interrupted'
+service_traffic || fail 'beta.63 mixed proxy lost HTTPS after failed upgrade'
 [ "$(api | jsonfilter -e '@.data.metaclash.version')" = "$old" ] || fail 'old API unavailable after failure'
 [ "$(package_version)" = "${old#v}" ] && sha256sum -c "$work/config.before" >/dev/null || fail 'baseline installation changed'
 policy_state >"$work/policy.after" || fail 'could not read guest routing/DNS state'
@@ -123,5 +152,6 @@ opkg status ip-full | grep -q '^Status: .* installed$' || fail 'ip-full not inst
 ip -N -d -o rule show >/dev/null || fail 'system ip still lacks detailed numeric rules'
 [ "$(package_version)" = "${candidate#v}" ] || fail 'candidate not installed'
 wait_version "$candidate"
+core_identity >/dev/null && service_traffic || fail 'upgraded managed core did not resume HTTPS'
 [ "$(curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:7777/api/v1/config | jsonfilter -e '@.data.log.max_size_mb')" = 37 ] || fail 'candidate did not load preserved config'
 echo 'PASS candidate package and live API version; ip-full capability independently verified'

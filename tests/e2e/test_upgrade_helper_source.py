@@ -49,8 +49,7 @@ case "$url" in
  */version.txt) echo "$TAG" ;;
  */clashforgectl.sh) [ "$FAIL" != fetch ] || exit 22; printf '#!/bin/sh\\n# candidate\\n' > "$out"; [ "$FAIL" != tamper ] || echo 'exit 7' >> "$out"; [ "$FAIL" != stale ] && echo "$MARK" >> "$out"; exit 0 ;;
  *.ipk) printf 'recorded candidate IPK' > "$out" ;;
- *) exit 2 ;; esac''',
-                             'mktemp': r'''exec /usr/bin/mktemp "${@/\/tmp\//$TMPDIR/}"'''
+ *) exit 2 ;; esac'''
                              }.items():
             path = self.bin / prog
             if path.is_symlink():

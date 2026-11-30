@@ -1,6 +1,6 @@
 #!/bin/sh
-# Router-originated IPv4 TCP; not a LAN client, explicit proxy or UDP claim.
-# Resolve through the actual core, then TLS-connect to that synthetic address.
+# First probe router-originated IPv4 TLS, then require a separate LAN client's
+# gateway DNS and transparent TLS. This is not arbitrary UDP/IPv6 acceptance.
 set -eu
 fail() { echo "transparent HTTPS ($mode): $*" >&2; exit 1; }
 mode=${1:-}
@@ -29,3 +29,12 @@ egress=$(curl -q --proxy '' --noproxy '*' -4fsS --max-time 20 --retry 1 \
     --resolve "$name:443:$fake" "https://$name/" 2>/dev/null) || fail 'verified TLS GET to synthetic destination failed'
 ipv4 "$egress" && [ "$egress" != "$direct" ] || fail 'invalid or direct egress'
 echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-baseline egress)"
+# Separate packet stack: its source address is NOT assigned to this router;
+# packets enter via a netifd LAN device. No fallback to a router socket.
+sh /tmp/e2e-lan-link.sh check
+if [ "$mode" = tun ]; then before=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward counter unavailable'; fi
+E2E_FAKE_POOL="$pool" /tmp/e2e-lan-client || fail 'actual LAN client failed'
+if [ "$mode" = tun ]; then
+    after=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward rule disappeared'
+    [ "$after" -gt "$before" ] || fail 'LAN traffic did not increment the owned Meta forward rule'
+fi
