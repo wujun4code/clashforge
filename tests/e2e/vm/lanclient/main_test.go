@@ -116,7 +116,7 @@ func TestIndependentLANStack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			err := probe(ctx, cli, netip.MustParsePrefix(tc.pool), netip.MustParseAddr(tc.direct), tc.tls)
+			err := probe(ctx, cli, netip.MustParsePrefix(tc.pool), netip.MustParseAddr(tc.direct), tc.tls, nil)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)

@@ -77,7 +77,7 @@ runs:
               REUSE_SUBSCRIPTION='${{ inputs.reuse_subscription }}' \
               E2E_EXPECTED_NODE='${{ inputs.expected_node }}' \
               E2E_EXPECTED_TYPE='${{ inputs.expected_type }}' \
-              sh /tmp/e2e-setup-launch.sh"
+              sh /tmp/e2e-setup-launch.sh" 2>&1 | python3 tests/e2e/host/guest-status.py
 
         # 读出代理信息供 Step 6 使用
         PROXY_AUTH=$(_ssh "cat /tmp/cf-snapshot/proxy-auth 2>/dev/null" || echo "")
@@ -100,8 +100,7 @@ runs:
         fi
 
         echo "proxy_auth=$PROXY_AUTH"   >> "$GITHUB_OUTPUT"
-        echo "proxy_node=$PROXY_NODE"   >> "$GITHUB_OUTPUT"
-        echo "server_host=$SERVER_HOST" >> "$GITHUB_OUTPUT"
+        [ -z "$SERVER_IP" ] || echo "::add-mask::$SERVER_IP"
         echo "server_ip=$SERVER_IP"     >> "$GITHUB_OUTPUT"
         echo "mixed_port=$MIXED_PORT"   >> "$GITHUB_OUTPUT"
         echo "dns_port=$DNS_PORT"       >> "$GITHUB_OUTPUT"
@@ -126,7 +125,7 @@ runs:
            MIXED_PORT_URL='${{ steps.setup.outputs.mixed_port_url }}' \
            MIXED_PORT='${{ steps.setup.outputs.mixed_port }}' \
            MIHOMO_DNS_PORT='${{ steps.setup.outputs.dns_port }}' \
-           sh /tmp/e2e-probe.sh"
+           sh /tmp/e2e-probe.sh" 2>&1 | python3 tests/e2e/host/guest-status.py
 
         ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 \
           'cat > /tmp/e2e-transparent-https.sh' < tests/e2e/vm/transparent-https.sh
@@ -144,7 +143,7 @@ runs:
         _ssh "cat > /tmp/e2e-stop-verify.sh && chmod +x /tmp/e2e-stop-verify.sh" \
           < tests/e2e/vm/stop-verify.sh
 
-        _ssh "sh /tmp/e2e-stop-verify.sh"
+        _ssh "sh /tmp/e2e-stop-verify.sh" 2>&1 | python3 tests/e2e/host/guest-status.py
 
     # ── Step 8: Round 3 网络探测（停止后，恢复直连）──────────────────────────
     - name: "[Step 8] Probe — Round 3 stopped (${{ inputs.dnsmasq_mode }})"
@@ -157,4 +156,4 @@ runs:
         _ssh "cat > /tmp/e2e-probe.sh && chmod +x /tmp/e2e-probe.sh" \
           < tests/e2e/vm/probe.sh
 
-        _ssh "PHASE=stopped sh /tmp/e2e-probe.sh"
+        _ssh "PHASE=stopped sh /tmp/e2e-probe.sh" 2>&1 | python3 tests/e2e/host/guest-status.py

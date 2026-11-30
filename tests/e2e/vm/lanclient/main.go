@@ -50,7 +50,7 @@ func destination(ip netip.Addr, p uint16) tcpip.FullAddress {
 	return tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(ip.As4()), Port: p}
 }
 
-func probe(ctx context.Context, s *stack.Stack, pool netip.Prefix, direct netip.Addr, certs *tls.Config) error {
+func probe(ctx context.Context, s *stack.Stack, pool netip.Prefix, direct netip.Addr, certs *tls.Config, inspect observe) error {
 	// DNS always travels via UDP/TCP port 53 on the guest's LAN gateway, not
 	// the core's private DNS port and not the runner/guest system resolver.
 	var queried atomic.Bool // a local hosts-file hit is not gateway DNS evidence
@@ -73,11 +73,15 @@ func probe(ctx context.Context, s *stack.Stack, pool netip.Prefix, direct netip.
 	if !ip.Is4() || !pool.Contains(ip) {
 		return errors.New("LAN DNS did not return an address in the active fake-IP pool")
 	}
-	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: certs, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 		if addr != echoHost+":443" {
 			return nil, errors.New("unexpected TLS target")
 		}
-		return gonet.DialContextTCP(ctx, s, destination(ip, 443), ipv4.ProtocolNumber)
+		raw, err := gonet.DialContextTCP(ctx, s, destination(ip, 443), ipv4.ProtocolNumber)
+		if err != nil {
+			return nil, err
+		}
+		return verified(ctx, raw, certs, inspect)
 	}}
 	defer tr.CloseIdleConnections()
 	c := http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -104,6 +108,15 @@ func probe(ctx context.Context, s *stack.Stack, pool netip.Prefix, direct netip.
 func run() error {
 	if _, err := os.Stat("/etc/openwrt_release"); err != nil {
 		return errors.New("requires OpenWrt guest")
+	}
+	inspect, err := controllerObserver(os.Getenv("E2E_MODE"))
+	if err != nil {
+		return err
+	}
+	if len(os.Args) == 3 && os.Args[1] == "router-witness" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return routerWitness(ctx, os.Args[2], inspect)
 	}
 	if _, err := os.Stat("/sys/class/net/" + device + "/tun_flags"); err != nil {
 		return errors.New("prepared guest LAN link missing")
@@ -144,12 +157,14 @@ func run() error {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	return probe(ctx, s, pool, direct, nil)
+	return probe(ctx, s, pool, direct, nil, inspect)
 }
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println("PASS separate LAN client: gateway DNS, transparent TLS and non-baseline IPv4 egress")
+	if len(os.Args) == 1 {
+		fmt.Println("PASS separate LAN client: gateway DNS, transparent TLS and non-baseline IPv4 egress")
+	}
 }

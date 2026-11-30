@@ -70,7 +70,7 @@ DNS_SERVERS=$(grep nameserver /etc/resolv.conf 2>/dev/null | tr '\n' ' ')
 record PASS SN-04 "resolv.conf 快照" "当前 DNS: ${DNS_SERVERS:-(未配置)}"
 
 # SN-05 直连出口 IP
-DIRECT_IP=$(curl -sf --max-time 10 https://api.ipify.org 2>/dev/null || echo "FAILED")
+DIRECT_IP=$(curl -q --proxy '' --noproxy '*' -4fsS --max-time 20 --retry 1 https://api.ipify.org/ 2>/dev/null || echo "FAILED")
 if [ "$DIRECT_IP" != "FAILED" ] && [ -n "$DIRECT_IP" ]; then
     echo "$DIRECT_IP" > "$SNAPSHOT_DIR/direct-ip"
     record PASS SN-05 "直连出口 IP 基准" "直连 IP: $(mask_ip "$DIRECT_IP")"

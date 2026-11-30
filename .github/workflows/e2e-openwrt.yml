@@ -243,6 +243,9 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────────
   e2e-openwrt:
     name: OpenWrt E2E — Full Lifecycle
+    defaults:
+      run:
+        shell: bash # includes -o pipefail for filtered guest diagnostics
     runs-on: [self-hosted, openwrt-x86]
     concurrency:
       group: openwrt-x86-lifecycle-vm
@@ -282,11 +285,7 @@ jobs:
           _ssh "cat > /tmp/e2e-snapshot.sh && chmod +x /tmp/e2e-snapshot.sh" \
             < tests/e2e/vm/snapshot.sh
 
-          _ssh "sh /tmp/e2e-snapshot.sh"
-
-          DIRECT_IP=$(_ssh "cat /tmp/cf-snapshot/direct-ip 2>/dev/null" || echo "unknown")
-          echo "direct_ip=$DIRECT_IP" >> "$GITHUB_OUTPUT"
-          echo "直连基准 IP: $DIRECT_IP"
+          _ssh "sh /tmp/e2e-snapshot.sh" 2>&1 | python3 tests/e2e/host/guest-status.py
 
       # ── Step 3: Round 1 网络探测基准（VM 内，无代理）─────────────────────
       - name: "[Step 3] Probe — Round 1 baseline (direct)"
@@ -297,7 +296,7 @@ jobs:
           _ssh "cat > /tmp/e2e-probe.sh && chmod +x /tmp/e2e-probe.sh" \
             < tests/e2e/vm/probe.sh
 
-          _ssh "PHASE=baseline sh /tmp/e2e-probe.sh"
+          _ssh "PHASE=baseline sh /tmp/e2e-probe.sh" 2>&1 | python3 tests/e2e/host/guest-status.py
 
       # ── Step 4: 安装 IPK + 完备性检测 ────────────────────────────────────
       - name: "[Step 4] Install IPK & verify"
@@ -481,7 +480,7 @@ jobs:
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'command -v dig >/dev/null || { echo "TUN scenario requires bind-dig in the VM image" >&2; exit 1; }; test -c /dev/net/tun || { echo "TUN driver/device missing in VM; test will not manufacture it" >&2; exit 1; }'
           _ssh 'cat > /tmp/e2e-setup-launch-tun.sh' < tests/e2e/vm/setup-launch-tun.sh
-          _ssh 'REUSE_SUBSCRIPTION=true sh /tmp/e2e-setup-launch-tun.sh'
+          _ssh 'REUSE_SUBSCRIPTION=true sh /tmp/e2e-setup-launch-tun.sh' 2>&1 | python3 tests/e2e/host/guest-status.py
           _ssh 'sh /tmp/e2e-transparent-https.sh tun'
 
       - name: "[TUN] Stop and verify cleanup"
@@ -522,7 +521,7 @@ jobs:
           FINAL_IP=$(_ssh "curl -sf --max-time 8 https://api.ipify.org 2>/dev/null || echo 'FAILED'")
           FINAL_IP_MASKED=$(echo "$FINAL_IP" | sed 's/\([0-9]*\)\.[0-9]*\.[0-9]*\.\([0-9]*\)/\1.*.*.\2/')
           NFT_TABLES=$(_ssh "nft list tables 2>/dev/null | tr '\n' ' '" || echo "unknown")
-          BASELINE="${{ steps.snapshot.outputs.direct_ip }}"
+          BASELINE=$(_ssh 'cat /tmp/cf-snapshot/direct-ip')
           BASELINE_MASKED=$(echo "$BASELINE" | sed 's/\([0-9]*\)\.[0-9]*\.[0-9]*\.\([0-9]*\)/\1.*.*.\2/')
 
           echo "" >> "$GITHUB_STEP_SUMMARY"

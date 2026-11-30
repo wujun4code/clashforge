@@ -37,7 +37,7 @@ if owns_mixed_listener "$$" "$3" || owns_mixed_listener "$1" 0; then exit 4; fi
                 (root / cmd).symlink_to(tool)
             tools = {
                 'e2e-lan-link.sh': 'case "$1" in check) [ "$ZONE_OK" = 1 ];; tun-count) if [ -e "$CALL" ]; then echo "$AFTER"; else echo 4; fi;; *) exit 2;; esac',
-                'e2e-lan-client': '[ "$E2E_FAKE_POOL" = "$POOL" ] && [ "$LAN_OK" = 1 ] && : >"$CALL"',
+                'e2e-lan-client': 'if [ "$1" = router-witness ]; then [ "$2" = "$FAKE" ] && [ "$WITNESS_OK" = 1 ]; else [ "$E2E_FAKE_POOL" = "$POOL" ] && [ "$LAN_OK" = 1 ] && : >"$CALL"; fi',
                 'jsonfilter': 'cat',  # curl fixture returns the selected field value
                 'dig': '[ "$*" = "+short +time=3 +tries=2 @127.0.0.1 -p 15353 api.ipify.org A" ] && echo "$FAKE"',
                 'ip': '[ "$*" = "-4 route get $FAKE" ] && echo "$FAKE dev $IFACE"',
@@ -59,7 +59,7 @@ esac'''}
             script = Path(__file__).with_name('transparent-https.sh').read_text().replace(
                 '/tmp/cf-snapshot/direct-ip', str(root / 'direct-ip')).replace('/tmp/e2e-lan-', str(root / 'e2e-lan-'))
             env = dict(PATH=str(root), FAKE='28.18.4.6', POOL='28.18.0.1/16', IFACE='Meta',
-                       TLS_OK='1', EXIT_IP='198.51.100.9', ZONE_OK='1', LAN_OK='1', AFTER='8', CALL=str(root / 'call'))
+                       TLS_OK='1', EXIT_IP='198.51.100.9', ZONE_OK='1', LAN_OK='1', WITNESS_OK='1', AFTER='8', CALL=str(root / 'call'))
             env.update(changes)
             return subprocess.run(['/bin/sh', '-s', mode], input=script, env=env,
                                   capture_output=True, text=True, timeout=3)
@@ -81,7 +81,7 @@ esac'''}
 
     def test_reject_false_positives(self):
         for failure in ({'TLS_OK': '0'}, {'EXIT_IP': '203.0.113.8'}, {'EXIT_IP': 'html'},
-                        {'IFACE': 'eth0'}, {'FAKE': '198.51.100.99'}, {'POOL': ''},
+                        {'IFACE': 'eth0'}, {'FAKE': '198.51.100.99'}, {'POOL': ''}, {'WITNESS_OK':'0'},
                         {'POOL': '28.18.0.1/0'}, {'FAKE': '28.18.0.256'}, {'ZONE_OK': '0'}, {'LAN_OK': '0'}, {'AFTER': '4'}):
             with self.subTest(failure=failure):
                 self.assertNotEqual(0, self.run_probe(**failure).returncode)
