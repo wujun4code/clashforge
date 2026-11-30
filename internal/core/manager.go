@@ -35,8 +35,8 @@ var (
 )
 
 type CoreManagerConfig struct {
-	Binary      string
-	ConfigFile  string
+	Binary     string
+	ConfigFile string
 	// HomeDir is the mihomo home directory (-d flag), used for geodata files
 	// (GeoIP.dat, GeoSite.dat, etc.). It should point to persistent storage so
 	// downloaded geodata survives reboots. Falls back to filepath.Dir(ConfigFile)
@@ -278,6 +278,24 @@ func (m *CoreManager) Reload(configFile string) error {
 	}
 	log.Info().Str("config_file", configFile).Msg("core: mihomo 配置重新加载成功 ✓")
 	return nil
+}
+
+// TUNRelayOwner is evaluated after startup, not when constructing the manager.
+// Mixed (including the default) and system use sing-tun’s kernel TCP listener.
+func (m *CoreManager) TUNRelayOwner(stack string) func() int {
+	if strings.EqualFold(stack, "gvisor") {
+		return nil
+	}
+	return func() int {
+		if m == nil {
+			return 0
+		}
+		s := m.Status()
+		if !s.Ready {
+			return 0
+		}
+		return s.PID
+	}
 }
 
 func (m *CoreManager) Status() Status {

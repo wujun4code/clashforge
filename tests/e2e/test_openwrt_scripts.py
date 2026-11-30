@@ -207,6 +207,7 @@ procd_add_reload_trigger() {{ echo "trigger $*" >> "$CALLS"; }}
                                 ("echo '9021: from all lookup 2022 proto 242'", "exit 0", 1),
                                 ("exit 1", "exit 0", 1),
                                 ("exit 0", "exit 1", 1),
+                                ("exit 0", "echo 'accept comment \"clashforge: TUN TCP relay\"'", 1),
                                 ("exit 0", "echo 'accept comment \"clashforge: allow forwarding into TUN device\"'", 1)):
             with self.subTest(ip=ip, nft=nft):
                 self.executable(self.bin / "ip", ip + "\n")

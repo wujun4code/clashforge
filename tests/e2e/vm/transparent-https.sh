@@ -30,10 +30,14 @@ result=0
 # assertion still fails the scenario; never substitute the other path.
 (
 if [ "$mode" = tun ]; then
+    relay_before=$(sh /tmp/e2e-lan-link.sh relay-count) || fail 'owned TUN relay counter unavailable'
     ip -4 route get "$fake" | grep -Eq ' dev Meta( |$)' || fail 'synthetic destination not routed into Meta'
 fi
 egress=$(curl -q --proxy '' --noproxy '*' -4fsS --max-time 20 --retry 1 \
     --resolve "$name:443:$fake" "https://$name/" 2>/dev/null) || fail "verified TLS GET to synthetic destination failed (curl=$?)"
+if [ "$mode" = tun ]; then
+    relay_after=$(sh /tmp/e2e-lan-link.sh relay-count) && [ "$relay_after" -gt "$relay_before" ] || fail 'router TLS did not enter the owned TUN relay'
+fi
 ipv4 "$egress" || fail 'echo response is not one valid IPv4 address'
 # Keep the original exact curl path and non-baseline assertion. A held TLS
 # socket to the same synthetic destination permits an exact controller read.
@@ -44,9 +48,13 @@ echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-bas
 # Separate packet stack: its source address is NOT assigned to this router;
 # packets enter via a netifd LAN device. No fallback to a router socket.
 sh /tmp/e2e-lan-link.sh check
-if [ "$mode" = tun ]; then before=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward counter unavailable'; fi
+if [ "$mode" = tun ]; then
+    before=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward counter unavailable'
+    relay_before=$(sh /tmp/e2e-lan-link.sh relay-count) || fail 'owned TUN relay counter unavailable'
+fi
 E2E_FAKE_POOL="$pool" /tmp/e2e-lan-client || result=1
 if [ "$mode" = tun ]; then
+    relay_after=$(sh /tmp/e2e-lan-link.sh relay-count) && [ "$relay_after" -gt "$relay_before" ] || fail 'LAN traffic did not enter the owned TUN relay'
     after=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward rule disappeared'
     [ "$after" -gt "$before" ] || fail 'LAN traffic did not increment the owned Meta forward rule'
 fi

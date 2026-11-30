@@ -13,5 +13,9 @@ if printf '%s\n' "$forward" | grep -qF 'comment "clashforge: allow forwarding in
     echo 'FAIL: ClashForge TUN forward rule remains after stop' >&2
     exit 1
 fi
+input=$(nft -a list chain inet fw4 input) || { echo 'FAIL: cannot inspect fw4 input after stop' >&2; exit 1; }
+if printf '%s\n' "$input" | grep -qF 'comment "clashforge: TUN TCP relay"'; then
+    echo 'FAIL: owned TUN TCP relay remains after stop' >&2; exit 1
+fi
 # Absence of the owned rules does not prove baseline LAN/DNS connectivity.
 echo 'PASS: no ClashForge-owned TUN policy/forward rules remain (control plane only)'

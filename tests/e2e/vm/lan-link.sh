@@ -43,6 +43,9 @@ cleanup() {
 case "${1:-}" in
  cleanup) cleanup; exit 0 ;;
  check) zone_ok || fail 'guest link is not dispatched into forward_lan'; exit 0 ;;
+ relay-count)
+    nft list chain inet fw4 input | awk '/iifname "Meta" ip saddr .* ip daddr .* tcp dport [0-9]+ ct state new counter packets [0-9]+ bytes [0-9]+ accept comment "clashforge: TUN TCP relay"/{for(i=1;i<NF;i++)if($i=="packets"){n++;v=$(i+1)}} END{if(n!=1)exit 1;print v}'
+    exit $? ;;
  tun-count)
     nft list chain inet fw4 forward_lan | awk '/meta nfproto ipv4 oifname "Meta" .*accept comment "clashforge: allow forwarding into TUN device"/{for(i=1;i<NF;i++)if($i=="packets" && $(i+1)~/^[0-9]+$/){n++;v=$(i+1)}} END{if(n!=1)exit 1; print v}'
     exit $? ;;
