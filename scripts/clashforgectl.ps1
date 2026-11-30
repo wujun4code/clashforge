@@ -2883,7 +2883,7 @@ if (-not (Test-Path $ShScript)) {
     $ShScript = Join-Path (Split-Path -Parent $ScriptDir) "scripts\clashforgectl.sh"
 }
 
-if (-not (Test-Path $ShScript)) {
+if ($Action -notin @('upgrade', 'deploy') -and -not (Test-Path $ShScript)) {
     Die "clashforgectl.sh not found next to this script. Expected: $(Join-Path $ScriptDir 'clashforgectl.sh')"
 }
 
@@ -2941,6 +2941,35 @@ if ($Identity -ne "") {
 
 $RemoteScript = "/tmp/clashforgectl.sh"
 
+function Send-UpgradeHelper([string]$ReleaseTag, [string]$Helper) {
+    # The helper and IPK must come from the same release. Only source deploys
+    # and explicitly local IPKs use an offline companion instead.
+    try {
+        if ($ReleaseTag) {
+            if ($ReleaseTag -cnotmatch '^v[0-9][0-9A-Za-z._-]*\z') { throw "Invalid release tag: $ReleaseTag" }
+            $Helper = [IO.Path]::GetTempFileName()
+            $base = if ($BaseUrl) { $BaseUrl.TrimEnd('/') } else { 'https://dl.wei1xuan.com' }
+            try {
+                Invoke-WebRequest -Uri "$base/releases/$ReleaseTag/clashforgectl.sh" -OutFile $Helper -TimeoutSec 60 -UseBasicParsing -ErrorAction Stop
+            } catch {
+                if ($BaseUrl) { throw }
+                $url = "https://github.com/wujun4code/clashforge/releases/download/$ReleaseTag/clashforgectl.sh"
+                if ($Mirror) { $url = "$($Mirror.TrimEnd('/'))/$url" }
+                Invoke-WebRequest -Uri $url -OutFile $Helper -TimeoutSec 60 -UseBasicParsing -ErrorAction Stop
+            }
+        }
+        if ((Get-Content -LiteralPath $Helper -Tail 1 -ErrorAction Stop) -cne '# clashforgectl: upgrade-dependencies-v1') {
+            throw 'Outdated installer. For historical/local IPKs use -LocalIpkFile with the current clashforgectl.sh alongside this CLI.'
+        }
+        $upload = $ScpBase + @($Helper, "${Target}:${RemoteScript}")
+        scp @upload
+        if ($LASTEXITCODE -ne 0) { throw 'scp failed' }
+    } catch { Die "Upgrade helper unavailable: $_" }
+    finally { if ($ReleaseTag -and $Helper) { Remove-Item -LiteralPath $Helper -Force -ErrorAction SilentlyContinue } }
+}
+
+function ShQuote { param([string]$s) "'$($s -replace "'", "'\''")'" }
+
 if ($Router -eq '') {
     Die "-Router is required for '$Action'. Example: .\clashforgectl.ps1 -Router 192.168.1.1 $Action"
 }
@@ -2948,6 +2977,17 @@ if ($Router -eq '') {
 Log "Router  : $Target  (port $Port)"
 Log "Script  : $ShScript"
 Log "Action  : $Action"
+
+$RemoteStage = ''
+$CleanupLocalIpk = $false
+try {
+if ($Action -in @('upgrade', 'deploy')) {
+    $stageArgs = $SshBase + @($Target, 'mktemp -d /tmp/cf-ctl.XXXXXX')
+    $stage = ssh @stageArgs
+    if ($LASTEXITCODE -ne 0 -or [string]$stage -cnotmatch '^/tmp/cf-ctl\.[a-zA-Z0-9]{6}\z') { Die 'Cannot create private remote staging directory' }
+    $RemoteStage = $stage
+    $RemoteScript = "$RemoteStage/clashforgectl.sh"
+}
 
 # ══════════════════════════════════════════════════════════════════════════════
 # DEPLOY — local build + package + push to router
@@ -3112,7 +3152,7 @@ if ($Action -eq "deploy") {
     Ok "IPK ready: $LocalIpk"
 
     # ── 6. Upload IPK to router ───────────────────────────────────────────────
-    $RemoteIpk = "/tmp/cf_deploy.ipk"
+    $RemoteIpk = "$RemoteStage/candidate.ipk"
     Log "── Step 6: Uploading $IpkName → ${Target}:${RemoteIpk}"
     # Push to RepoRoot and use relative path: Windows scp misreads 'C:' as hostname
     Push-Location $RepoRoot
@@ -3127,9 +3167,7 @@ if ($Action -eq "deploy") {
 
     # ── 7. Upload clashforgectl.sh ────────────────────────────────────────────
     Log "── Step 7: Uploading clashforgectl.sh → ${Target}:${RemoteScript}"
-    $ScpCtlArgs = $ScpBase + @($ShScript, "${Target}:${RemoteScript}")
-    scp @ScpCtlArgs
-    if ($LASTEXITCODE -ne 0) { Die "scp upload of clashforgectl.sh failed" }
+    Send-UpgradeHelper '' (Join-Path $RepoRoot 'scripts/clashforgectl.sh')
     Ok "clashforgectl.sh uploaded"
 
     # ── 8. Install on router via clashforgectl upgrade --local-ipk ───────────
@@ -3160,7 +3198,6 @@ if ($Action -eq "deploy") {
 # ══════════════════════════════════════════════════════════════════════════════
 if ($Action -eq "upgrade" -and -not $RemoteDownload) {
 
-    $CleanupLocalIpk = $false   # true only when we create a temp download
 
     if ($LocalIpkFile -ne "") {
         # ── User-supplied local IPK — skip arch detect, version resolve, download ─
@@ -3169,6 +3206,7 @@ if ($Action -eq "upgrade" -and -not $RemoteDownload) {
         if ($IpkItem.Length -eq 0) { Die "Local IPK is empty: $LocalIpkFile" }
         $IpkName  = $IpkItem.Name
         $LocalIpk = $LocalIpkFile
+        $Tag = 'local IPK'
         Ok "Local IPK   : $LocalIpkFile ($($IpkItem.Length) bytes)"
     } else {
         # ── 1. Detect router architecture via SSH ─────────────────────────────────
@@ -3238,6 +3276,7 @@ if ($Action -eq "upgrade" -and -not $RemoteDownload) {
             }
         }
         if (-not $Tag) { Die "Could not find a published release with an IPK for $IpkArch. Check https://dl.wei1xuan.com/version.txt or https://github.com/wujun4code/clashforge/releases" }
+        if ($Tag -cnotmatch '^v[0-9][0-9A-Za-z._-]*\z') { Die "Invalid release tag: $Tag" }
         $PkgVer  = $Tag.TrimStart("v")
         $IpkName = "clashforge_${PkgVer}_${IpkArch}.ipk"
         Ok "Version     : $Tag"
@@ -3249,7 +3288,8 @@ if ($Action -eq "upgrade" -and -not $RemoteDownload) {
         # reverse-proxy list as the last-resort fallback. An explicit -BaseUrl
         # is a deliberate override and always wins outright.
         Log "── Step 3: Downloading IPK locally..."
-        $LocalIpk  = Join-Path ([System.IO.Path]::GetTempPath()) $IpkName
+        $LocalIpk  = [IO.Path]::GetTempFileName()
+        $CleanupLocalIpk = $true
         $R2Url     = "https://dl.wei1xuan.com/releases/$Tag/$IpkName"
         $GhUrl     = "https://github.com/wujun4code/clashforge/releases/download/$Tag/$IpkName"
         $GhProxies = @(
@@ -3333,30 +3373,28 @@ if ($Action -eq "upgrade" -and -not $RemoteDownload) {
             Die "Downloaded file is not a valid gzip archive (got HTML error page?).`nSource: $GhUrl"
         }
         Ok "Local IPK   : $LocalIpk ($IpkBytes bytes)"
-        $CleanupLocalIpk = $true
     }
 
     # ── 4. Upload clashforgectl.sh ─────────────────────────────────────────────
     Log "── Step 4: Uploading clashforgectl.sh → ${Target}:${RemoteScript}"
-    $ScpCtlArgs = $ScpBase + @($ShScript, "${Target}:${RemoteScript}")
-    scp @ScpCtlArgs
-    if ($LASTEXITCODE -ne 0) { Die "scp upload of clashforgectl.sh failed" }
+    if ($LocalIpkFile) { Send-UpgradeHelper '' $ShScript }
+    else { Send-UpgradeHelper $Tag '' }
     Ok "clashforgectl.sh uploaded"
 
     # ── 5. Push IPK to router ──────────────────────────────────────────────────
-    $RemoteIpk  = "/tmp/$IpkName"
+    $RemoteIpk  = "$RemoteStage/candidate.ipk"
     Log "── Step 5: Pushing $IpkName → ${Target}:${RemoteIpk}"
     $ScpIpkArgs = $ScpBase + @($LocalIpk, "${Target}:${RemoteIpk}")
     scp @ScpIpkArgs
     if ($LASTEXITCODE -ne 0) { Die "scp upload of IPK failed" }
     Ok "IPK pushed to router"
-    if ($CleanupLocalIpk) { Remove-Item $LocalIpk -Force -ErrorAction SilentlyContinue }
+
 
     # ── 6. Install on router via --local-ipk (no download needed on router) ──
     $PurgeFlag  = if ($Purge)  { " --purge"   } else { "" }
     $YesFlag    = if ($Yes)    { " --yes"     } else { "" }
     $DryRunFlag = if ($DryRun) { " --dry-run" } else { "" }
-    $RemoteCmd  = "sh $RemoteScript upgrade --local-ipk $RemoteIpk$PurgeFlag$YesFlag$DryRunFlag"
+    $RemoteCmd  = "sh $RemoteScript upgrade --local-ipk $(ShQuote $RemoteIpk)$PurgeFlag$YesFlag$DryRunFlag"
     Log "── Step 6: Installing on router"
     Log "Remote  : $RemoteCmd"
     Log ""
@@ -3364,6 +3402,7 @@ if ($Action -eq "upgrade" -and -not $RemoteDownload) {
     ssh @SshInstallArgs
     if ($LASTEXITCODE -ne 0) { Die "Remote install failed (exit $LASTEXITCODE)" }
 
+    if ($DryRun) { Ok 'Upgrade dry-run complete'; exit 0 }
     Sync-GeoDataToRouter
 
     Log ""
@@ -3374,17 +3413,22 @@ if ($Action -eq "upgrade" -and -not $RemoteDownload) {
 
 # ── upload clashforgectl.sh to router ─────────────────────────────────────────
 Log "Uploading clashforgectl.sh to router..."
-$ScpUploadArgs = $ScpBase + @($ShScript, "${Target}:${RemoteScript}")
-scp @ScpUploadArgs
-if ($LASTEXITCODE -ne 0) {
-    Die "scp upload failed (exit $LASTEXITCODE). Check router SSH access and disk space."
+if ($Action -eq 'upgrade') {
+    if ($Version -eq 'latest') {
+        $base = if ($BaseUrl) { $BaseUrl.TrimEnd('/') } else { 'https://dl.wei1xuan.com' }
+        try { $Version = (Invoke-WebRequest -Uri "$base/version.txt" -TimeoutSec 15 -UseBasicParsing -ErrorAction Stop).Content.Trim() }
+        catch { Die 'Cannot pin remote download; specify -Version' }
+    }
+    Send-UpgradeHelper $Version ''
+} else {
+    $ScpUploadArgs = $ScpBase + @($ShScript, "${Target}:${RemoteScript}")
+    scp @ScpUploadArgs
+    if ($LASTEXITCODE -ne 0) { Die "scp upload failed (exit $LASTEXITCODE). Check router SSH access and disk space." }
 }
 Ok "Upload complete."
 
 # ── build remote command string ───────────────────────────────────────────────
 # Values containing slashes or special characters are single-quoted for sh.
-function ShQuote { param([string]$s) "'$($s -replace "'", "'\''")'" }
-
 $RemoteCmd = "sh $RemoteScript $Action"
 
 switch ($Action) {
@@ -3456,3 +3500,11 @@ if ($Action -eq "diag" -and $Fetch) {
 
 Ok ""
 Ok "Done."
+} finally {
+    if ($RemoteStage) {
+        $clean = $SshBase + @($Target, "rm -rf $RemoteStage")
+        ssh @clean | Out-Null
+        if ($LASTEXITCODE -ne 0) { Warn "Could not remove staging directory $RemoteStage" }
+    }
+    if ($CleanupLocalIpk -and $LocalIpk) { Remove-Item -LiteralPath $LocalIpk -Force -ErrorAction SilentlyContinue }
+}

@@ -128,6 +128,11 @@ runs:
            MIHOMO_DNS_PORT='${{ steps.setup.outputs.dns_port }}' \
            sh /tmp/e2e-probe.sh"
 
+        ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 \
+          'cat > /tmp/e2e-transparent-https.sh' < tests/e2e/vm/transparent-https.sh
+        ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 \
+          'sh /tmp/e2e-transparent-https.sh tproxy'
+
     # ── Step 7: 停止服务 + 状态还原断言 ──────────────────────────────────────
     - name: "[Step 7] Stop clashforge & verify rollback (${{ inputs.dnsmasq_mode }})"
       id: stop

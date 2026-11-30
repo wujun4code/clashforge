@@ -233,12 +233,10 @@ _find_tag_with_ipk_asset() {
   '
 }
 
-# Check gzip magic bytes (1f 8b) — catches HTML error pages saved as .ipk
+# Reject HTML and truncated gzip downloads before invoking opkg.
 _is_valid_gzip() {
-  _f="$1"
-  [ -f "$_f" ] || return 1
-  _magic=$(od -An -N2 -tx1 "$_f" 2>/dev/null | tr -d ' \n')
-  [ "$_magic" = "1f8b" ]
+  # Minimal OpenWrt BusyBox images need not ship od.
+  gunzip -t < "$1" 2>/dev/null
 }
 
 resolve_version() {
@@ -311,10 +309,11 @@ download_ipk() {
   # Detect arch before resolve_version so it can filter by asset name.
   IPK_ARCH=$(detect_ipk_arch)
   resolve_version
+  case "$TAG" in ''|*[!A-Za-z0-9._-]*|.|..) die "Invalid release tag" ;; esac
   PKG_VER="${TAG#v}"
   IPK_NAME="clashforge_${PKG_VER}_${IPK_ARCH}.ipk"
   GH_URL="https://github.com/${REPO}/releases/download/${TAG}/${IPK_NAME}"
-  TMP_IPK="/tmp/${IPK_NAME}"
+  TMP_IPK="$_upgrade_dir/${IPK_NAME}"
 
   log "Version : $TAG"
   log "Package : $IPK_NAME"
@@ -645,8 +644,8 @@ cmd_reset() {
   [ -f /usr/share/metaclash/preflight.sh ] && [ -r /usr/share/metaclash/preflight.sh ] \
     || die "Packaged preflight helper is missing or unreadable; reset cancelled"
 
-  # 1. Stop and restore network state first
-  restore_system_state
+  # During upgrade let the running daemon release only its owned resources.
+  if [ "$SUBCOMMAND" = upgrade ]; then stop_for_upgrade; else restore_system_state; fi
 
   # 2. Clear runtime and user files, not package-owned helpers/templates/geodata.
   # Walk depth-first without following symlinks; package directories may contain
@@ -736,8 +735,67 @@ TOML
 # ══════════════════════════════════════════════════════════════════════════════
 # SUBCOMMAND: upgrade
 # ══════════════════════════════════════════════════════════════════════════════
+package_installed() {
+  _status=$(opkg status "$1") || return 1
+  printf '%s\n' "$_status" | grep -qE '^Status: [^ ]+ [^ ]+ installed$'
+}
+
+ensure_upgrade_dependencies() {
+  # Release IPKs require both packages, even if the old config uses mode none.
+  # Avoid a feed dependency on fully provisioned/offline routers.
+  set --
+  package_installed ca-bundle || set -- "$@" ca-bundle
+  if ! package_installed ip-full || ! ip -N -d -o rule show >/dev/null 2>&1; then
+    set -- "$@" ip-full
+  fi
+  if [ "$#" -gt 0 ]; then
+    log "Installing required packages before upgrade: $*"
+    opkg update && opkg install "$@" || die "Cannot acquire $* from the router's configured feeds; upgrade cancelled before stopping ClashForge"
+  fi
+  package_installed ca-bundle && package_installed ip-full || die "Required ca-bundle/ip-full not installed; upgrade cancelled"
+  # Verify the active PATH/alternatives, not just opkg's package database.
+  hash -r
+  ip -N -d -o rule show >/dev/null || die "ip-full must provide working ip -N -d -o rule show; check PATH/alternatives and policy routing permissions. Upgrade cancelled"
+}
+
+stop_for_upgrade() {
+  if [ -x /etc/init.d/clashforge ]; then
+    /etc/init.d/clashforge stop || die "Could not stop ClashForge; package not replaced"
+  elif [ "$_was_running" = 1 ]; then
+    die "Active ClashForge has no service stop hook; refusing unowned network cleanup"
+  fi
+}
+
 cmd_upgrade() {
   log "Upgrading ClashForge..."
+
+  if [ "$DRY_RUN" = 1 ]; then
+    log "[dry-run] Stage IPK, verify ca-bundle/ip-full and package dependencies, then stop and install (purge=$PURGE)"
+    return 0
+  fi
+  command -v opkg >/dev/null || die "IPK upgrades require opkg"
+  if [ -n "$LOCAL_IPK" ]; then
+    log "Using pre-staged local IPK: $LOCAL_IPK"
+    [ -f "$LOCAL_IPK" ] && [ -s "$LOCAL_IPK" ] || die "Missing or empty --local-ipk: $LOCAL_IPK"
+    case "$LOCAL_IPK" in /*) TMP_IPK="$LOCAL_IPK" ;; *) TMP_IPK="$PWD/$LOCAL_IPK" ;; esac
+    if [ "$PURGE" = 1 ]; then
+      _src=$(readlink -f "$TMP_IPK") && _parent=$(readlink -f "${TMP_IPK%/*}") || die "Cannot resolve --local-ipk"
+      for _dir in /etc/metaclash /usr/share/metaclash /var/run/metaclash; do
+        [ -d "$_dir" ] || continue
+        _root=$(readlink -f "$_dir") || die "Cannot verify purge root: $_dir"
+        case "$_src" in "$_root"/*) die "Move --local-ipk outside the purge directories first" ;; esac
+        case "$_parent/" in "$_root"/*) die "Move --local-ipk outside the purge directories first" ;; esac
+      done
+    fi
+    TAG="(local IPK)"
+  fi
+  ensure_upgrade_dependencies
+  if [ -z "$LOCAL_IPK" ]; then
+    _upgrade_dir=$(mktemp -d /tmp/cf-upgrade.XXXXXX) || die "Cannot stage upgrade"
+    trap 'rm -rf "$_upgrade_dir"' EXIT
+    download_ipk
+  fi
+  opkg --noaction install --force-downgrade "$TMP_IPK" || die "Candidate IPK/dependency check failed; old service not stopped"
 
   # ── Snapshot running state BEFORE we stop anything ─────────────────────────
   # If clashforge was running (processes alive or takeover tables present or
@@ -753,36 +811,30 @@ cmd_upgrade() {
   fi
 
   if [ "$PURGE" = "1" ]; then
-    log "Purge mode: wiping existing installation and data before upgrade..."
-    restore_system_state
-    if command -v opkg >/dev/null 2>&1 && opkg status clashforge 2>/dev/null | grep -q "^Package:"; then
-      opkg remove clashforge 2>/dev/null \
-        || warn "opkg remove returned non-zero, continuing"
+    # Do not run the old package's postrm: it flushes whole routing tables
+    # and deletes /tmp/clashforge*, including caller-supplied local IPKs.
+    if package_installed clashforge; then
+      YES=1; AUTO_START=0; cmd_reset
+    else
+      # No verified package inventory: never infer that existing files are ours.
+      for _dir in /etc/metaclash /usr/share/metaclash /var/run/metaclash; do
+        [ ! -e "$_dir" ] && [ ! -L "$_dir" ] || die "No installed package inventory for $_dir; refusing purge"
+      done
+      [ "$_was_running" = 0 ] || die "No package inventory for running ClashForge; refusing purge"
+      rm -f /tmp/clashforge-config.bak /tmp/clashforge-ed25519.bak \
+        /tmp/clashforge-nodes.bak /tmp/clashforge-nodes-key.bak /tmp/clashforge-cf-config.bak
     fi
-    rm -rf /etc/metaclash /usr/share/metaclash /var/run/metaclash
-    rm -f  /var/log/clashforge.log
     ok "Purge complete"
     # After a full purge there is no configuration to start from; skip auto-restart.
     _was_running=0
   else
     # Normal upgrade: stop takeover, preserve /etc/metaclash config
-    restore_system_state
+    stop_for_upgrade
   fi
 
-  if [ -n "$LOCAL_IPK" ]; then
-    log "Using pre-staged local IPK: $LOCAL_IPK"
-    [ -f "$LOCAL_IPK" ] || die "--local-ipk path not found on router: $LOCAL_IPK"
-    TMP_IPK="$LOCAL_IPK"
-    _cleanup_ipk=0
-  else
-    download_ipk
-    _cleanup_ipk=1
-  fi
-
-  log "Installing via opkg (--nodeps --force-downgrade)..."
-  opkg install --nodeps --force-downgrade "$TMP_IPK" \
+  log "Installing via opkg with dependency checks enabled..."
+  opkg install --force-downgrade "$TMP_IPK" \
     || die "opkg install failed"
-  [ "${_cleanup_ipk:-1}" = "1" ] && rm -f "$TMP_IPK" || true
   ok "opkg install complete"
 
   # ── Re-enable and start the service if it was running before upgrade ────────
@@ -2122,3 +2174,4 @@ case "$SUBCOMMAND" in
   help|--help|-h) usage; exit 0 ;;
   *) die "Unknown subcommand: '$SUBCOMMAND'  (run clashforgectl --help for usage)" ;;
 esac
+# clashforgectl: upgrade-dependencies-v1

@@ -125,11 +125,7 @@ LAUNCH_RESP=$(curl -sf --max-time 90 \
 if echo "$LAUNCH_RESP" | grep -q '"success":true'; then
     record PASS TUN-02 "setup/launch (mode=tun)" "POST /setup/launch → {success:true}" "launch 成功"
 else
-    LAUNCH_ERR=$(echo "$LAUNCH_RESP" | grep -o '"error":"[^"]*"' | head -1 | sed 's/"error":"//;s/"$//' 2>/dev/null || echo "")
-    [ -z "$LAUNCH_ERR" ] && LAUNCH_ERR=$(echo "$LAUNCH_RESP" | tail -3)
-    printf "${RED}TUN-02 原始响应（最后5行）:${RESET}\n"
-    echo "$LAUNCH_RESP" | tail -5
-    record FAIL TUN-02 "setup/launch (mode=tun)" "POST /setup/launch → {success:true}" "失败: $LAUNCH_ERR"
+    record FAIL TUN-02 "setup/launch (mode=tun)" "POST /setup/launch → {success:true}" "启动失败或响应无效（响应已脱敏）"
     # Continue to collect diagnostics even after launch failure
 fi
 

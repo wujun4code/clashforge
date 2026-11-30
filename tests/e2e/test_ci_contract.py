@@ -18,14 +18,16 @@ def runs(job):
     return '\n'.join(step.get('run', '') for step in job['steps'])
 
 class WorkflowContracts(unittest.TestCase):
-    def test_openwrt_installs_full_iproute2_even_with_nodeps(self):
+    def test_openwrt_exercises_upgrader_instead_of_preinstalling_full_iproute2(self):
         for name in ('release.yml', 'e2e-openwrt.yml'):
             self.assertIn('Depends: ca-bundle, ip-full', (ROOT / '.github/workflows' / name).read_text())
         text = (ROOT / '.github/workflows/e2e-openwrt.yml').read_text()
-        install = 'opkg update && opkg install ip-full && ip -N -d -o rule show >/dev/null'
-        self.assertIn('_ssh "' + install + '"', text)
-        self.assertLess(text.index(install), text.index('opkg install --nodeps --force-downgrade'))
-        self.assertNotIn(install + ' || true', text)
+        self.assertNotIn('opkg install ip-full', text)
+        self.assertNotIn('opkg install --nodeps', text)
+        self.assertLess(text.index("_ssh 'sh /tmp/e2e-upgrade-beta63.sh'"), text.index('uses: ./.github/actions/e2e-scenario'))
+        self.assertIn('sh /tmp/e2e-transparent-https.sh tun', text)
+        action = (ROOT / '.github/actions/e2e-scenario/action.yml').read_text()
+        self.assertIn('sh /tmp/e2e-transparent-https.sh tproxy', action)
 
     def test_openwrt_installs_tun_dns_probe_before_scenarios(self):
         steps = workflow('e2e-openwrt.yml')['jobs']['e2e-openwrt']['steps']
@@ -59,7 +61,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn('|| true', command)
         self.assertNotIn('continue-on-error', steps[install])
         self.assertIn('-p 2222 root@127.0.0.1', script)
-        self.assertLess(script.index(command), script.index('opkg install --nodeps'))
+        self.assertLess(script.index(command), script.index("_ssh 'sh /tmp/e2e-upgrade-beta63.sh'"))
         scenario = next(i for i, s in enumerate(steps)
                         if s.get('uses') == './.github/actions/e2e-scenario')
         self.assertLess(install, scenario)

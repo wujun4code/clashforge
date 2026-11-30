@@ -1072,7 +1072,9 @@ if [ "$ACTION" = "netdiag" ]; then
     exit 0
 fi
 
-[ -n "$SH_SCRIPT" ] || die "clashforgectl.sh not found. Expected: $SCRIPT_DIR/clashforgectl.sh"
+if [ "$ACTION" != upgrade ] && [ "$ACTION" != deploy ]; then
+    [ -n "$SH_SCRIPT" ] || die "clashforgectl.sh not found. Expected: $SCRIPT_DIR/clashforgectl.sh"
+fi
 
 # ── validate tools ────────────────────────────────────────────────────────────
 for tool in ssh scp; do
@@ -1091,9 +1093,40 @@ fi
 
 REMOTE_SCRIPT="/tmp/clashforgectl.sh"
 
+# Release upgrades must use the published helper for the exact IPK tag, not
+# the version installed on this management PC. Local IPKs and source deploys
+# stay offline and use the maintained local companion.
+upload_upgrade_helper() (
+    local tag="$1" helper="$2" base gh
+    if [ -n "$tag" ]; then
+        [[ "$tag" =~ ^v[0-9][0-9A-Za-z._-]*$ ]] || die "Invalid release tag: $tag"
+        helper=$(mktemp "${TMPDIR:-/tmp}/cf-helper.XXXXXX") || exit 1
+        trap 'rm -f "$helper"' EXIT
+        base="${BASE_URL:-https://dl.wei1xuan.com}"
+        gh="https://github.com/wujun4code/clashforge/releases/download/$tag/clashforgectl.sh"
+        if ! curl -fsSL --max-time 60 -o "$helper" "${base%/}/releases/$tag/clashforgectl.sh"; then
+            [ -z "$BASE_URL" ] && curl -fsSL --max-time 60 -o "$helper" "${MIRROR:+${MIRROR%/}/}$gh" \
+                || die "Cannot download installer for $tag; no stale helper fallback"
+        fi
+    fi
+    [ -f "$helper" ] && [ "$(tail -n 1 "$helper")" = '# clashforgectl: upgrade-dependencies-v1' ] \
+        || die "Missing or outdated installer. For historical/local IPKs use --local-ipk with the current clashforgectl.sh alongside this CLI."
+    scp "${SCP_OPTS[@]}" "$helper" "${TARGET}:${REMOTE_SCRIPT}" || die "Upgrade helper upload failed"
+)
+
 log "Router  : $TARGET  (port $SSH_PORT)"
 log "Script  : $SH_SCRIPT"
 log "Action  : $ACTION"
+
+if [ "$ACTION" = upgrade ] || [ "$ACTION" = deploy ]; then
+    # A concurrent status/upgrade must not replace our helper or candidate IPK
+    # between upload and execution. Remove only the private directory we own.
+    REMOTE_STAGE=$(ssh "${SSH_OPTS[@]}" "$TARGET" 'mktemp -d /tmp/cf-ctl.XXXXXX') || die "Cannot create remote staging directory"
+    [[ "$REMOTE_STAGE" =~ ^/tmp/cf-ctl\.[a-zA-Z0-9]{6}$ ]] || die "Invalid remote staging path"
+    REMOTE_SCRIPT="$REMOTE_STAGE/clashforgectl.sh"
+    LOCAL_DOWNLOAD=''
+    trap 'ssh "${SSH_OPTS[@]}" "$TARGET" "rm -rf $REMOTE_STAGE" </dev/null || :; [ -z "$LOCAL_DOWNLOAD" ] || rm -f "$LOCAL_DOWNLOAD"' EXIT
+fi
 
 # ══════════════════════════════════════════════════════════════════════════════
 # DEPLOY — local build + package + push to router
@@ -1214,7 +1247,7 @@ if [ "$ACTION" = "deploy" ]; then
     ok "IPK ready: $LOCAL_IPK"
 
     # ── 6. Upload IPK ─────────────────────────────────────────────────────────
-    REMOTE_IPK="/tmp/cf_deploy.ipk"
+    REMOTE_IPK="$REMOTE_STAGE/candidate.ipk"
     log "── Step 6: Uploading $IPK_NAME → ${TARGET}:${REMOTE_IPK}"
     scp "${SCP_OPTS[@]}" "$LOCAL_IPK" "${TARGET}:${REMOTE_IPK}" \
         || die "scp upload of IPK failed"
@@ -1222,8 +1255,7 @@ if [ "$ACTION" = "deploy" ]; then
 
     # ── 7. Upload clashforgectl.sh ────────────────────────────────────────────
     log "── Step 7: Uploading clashforgectl.sh → ${TARGET}:${REMOTE_SCRIPT}"
-    scp "${SCP_OPTS[@]}" "$SH_SCRIPT" "${TARGET}:${REMOTE_SCRIPT}" \
-        || die "scp upload of clashforgectl.sh failed"
+    upload_upgrade_helper '' "$REPO_ROOT/scripts/clashforgectl.sh"
     ok "clashforgectl.sh uploaded"
 
     # ── 8. Install via clashforgectl upgrade --local-ipk ─────────────────────
@@ -1254,7 +1286,6 @@ fi
 # ══════════════════════════════════════════════════════════════════════════════
 if [ "$ACTION" = "upgrade" ] && [ "$REMOTE_DOWNLOAD" -eq 0 ]; then
 
-    CLEANUP_LOCAL_IPK=0   # set to 1 only when we create a temp download
 
     if [ -n "$LOCAL_IPK_PATH" ]; then
         # ── User-supplied local IPK — skip arch detect, version resolve, download ─
@@ -1262,6 +1293,7 @@ if [ "$ACTION" = "upgrade" ] && [ "$REMOTE_DOWNLOAD" -eq 0 ]; then
         [ -s "$LOCAL_IPK_PATH" ] || die "Local IPK is empty: $LOCAL_IPK_PATH"
         IPK_NAME="$(basename "$LOCAL_IPK_PATH")"
         LOCAL_IPK="$LOCAL_IPK_PATH"
+        TAG="local IPK"
         ok "Local IPK   : $LOCAL_IPK_PATH ($(wc -c < "$LOCAL_IPK_PATH" | tr -d ' ') bytes)"
     else
         # ── 1. Detect router architecture ─────────────────────────────────────
@@ -1286,6 +1318,14 @@ if [ "$ACTION" = "upgrade" ] && [ "$REMOTE_DOWNLOAD" -eq 0 ]; then
 
         # ── 2. Resolve version ─────────────────────────────────────────────────
         TAG="$VERSION"
+        if [ "$TAG" = latest ]; then
+            _base="${BASE_URL:-https://dl.wei1xuan.com}"
+            if _resolved=$(curl -fsSL --max-time 15 "${_base%/}/version.txt"); then
+                TAG="$_resolved"
+            elif [ -n "$BASE_URL" ]; then
+                die "Failed to resolve latest from $BASE_URL"
+            fi
+        fi
         if [ "$TAG" = "latest" ]; then
             log "── Step 2: Resolving latest release version..."
             _api="https://api.github.com/repos/wujun4code/clashforge/releases?per_page=50"
@@ -1319,6 +1359,7 @@ if [ "$ACTION" = "upgrade" ] && [ "$REMOTE_DOWNLOAD" -eq 0 ]; then
             fi
             [ -n "$TAG" ] || die "Failed to resolve latest version from GitHub API."
         fi
+        [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]*$ ]] || die "Invalid release tag: $TAG"
         PKG_VER="${TAG#v}"
         IPK_NAME="clashforge_${PKG_VER}_${IPK_ARCH}.ipk"
         ok "Version     : $TAG"
@@ -1326,7 +1367,8 @@ if [ "$ACTION" = "upgrade" ] && [ "$REMOTE_DOWNLOAD" -eq 0 ]; then
 
         # ── 3. Download IPK to local machine ──────────────────────────────────
         log "── Step 3: Downloading IPK locally..."
-        LOCAL_IPK="$(mktemp /tmp/clashforge_XXXXXX).ipk"
+        LOCAL_IPK=$(mktemp "${TMPDIR:-/tmp}/cf-ipk.XXXXXX")
+        LOCAL_DOWNLOAD="$LOCAL_IPK"
         GH_URL="https://github.com/wujun4code/clashforge/releases/download/$TAG/$IPK_NAME"
         GH_PROXIES="https://ghproxy.com https://mirror.ghproxy.com https://ghfast.top https://github.moeyy.xyz"
         DOWNLOADED=0
@@ -1366,34 +1408,38 @@ if [ "$ACTION" = "upgrade" ] && [ "$REMOTE_DOWNLOAD" -eq 0 ]; then
         [ "$DOWNLOADED" -eq 1 ] \
             || die "Failed to download IPK from all sources.\nTry: --mirror https://ghproxy.com  or  --base-url <your-cdn>"
         ok "Local IPK   : $LOCAL_IPK ($(wc -c < "$LOCAL_IPK" | tr -d ' ') bytes)"
-        CLEANUP_LOCAL_IPK=1
+
     fi
 
     # ── 4. Upload clashforgectl.sh ─────────────────────────────────────────────
     log "── Step 4: Uploading clashforgectl.sh → ${TARGET}:${REMOTE_SCRIPT}"
-    scp "${SCP_OPTS[@]}" "$SH_SCRIPT" "${TARGET}:${REMOTE_SCRIPT}" \
-        || die "scp upload of clashforgectl.sh failed"
+    if [ -n "$LOCAL_IPK_PATH" ]; then
+        upload_upgrade_helper '' "$SH_SCRIPT"
+    else
+        upload_upgrade_helper "$TAG" ''
+    fi
     ok "clashforgectl.sh uploaded"
 
     # ── 5. Push IPK to router ──────────────────────────────────────────────────
-    REMOTE_IPK="/tmp/$IPK_NAME"
+    REMOTE_IPK="$REMOTE_STAGE/candidate.ipk"
     log "── Step 5: Pushing $IPK_NAME → ${TARGET}:${REMOTE_IPK}"
     scp "${SCP_OPTS[@]}" "$LOCAL_IPK" "${TARGET}:${REMOTE_IPK}" \
         || die "scp upload of IPK failed"
     ok "IPK pushed to router"
-    [ "$CLEANUP_LOCAL_IPK" -eq 1 ] && rm -f "$LOCAL_IPK"
+
 
     # ── 6. Install on router via --local-ipk (no download needed on router) ──
     PURGE_FLAG="";  [ "$PURGE"   -eq 1 ] && PURGE_FLAG=" --purge"
     YES_FLAG="";    [ "$YES"     -eq 1 ] && YES_FLAG=" --yes"
     DRYRUN_FLAG=""; [ "$DRY_RUN" -eq 1 ] && DRYRUN_FLAG=" --dry-run"
-    REMOTE_CMD="sh $REMOTE_SCRIPT upgrade --local-ipk $REMOTE_IPK$PURGE_FLAG$YES_FLAG$DRYRUN_FLAG"
+    REMOTE_CMD="sh $REMOTE_SCRIPT upgrade --local-ipk $(sh_quote "$REMOTE_IPK")$PURGE_FLAG$YES_FLAG$DRYRUN_FLAG"
     log "── Step 6: Installing on router"
     log "Remote  : $REMOTE_CMD"
     log ""
     ssh "${SSH_OPTS[@]}" "$TARGET" "$REMOTE_CMD" \
         || die "Remote install failed"
 
+    if [ "$DRY_RUN" -eq 1 ]; then ok "Upgrade dry-run complete"; exit 0; fi
     sync_geodata_to_router
 
     log ""
@@ -1404,8 +1450,16 @@ fi
 
 # ── upload clashforgectl.sh to router ─────────────────────────────────────────
 log "Uploading clashforgectl.sh to router..."
-scp "${SCP_OPTS[@]}" "$SH_SCRIPT" "${TARGET}:${REMOTE_SCRIPT}" \
-    || die "scp upload failed. Check router SSH access and disk space."
+if [ "$ACTION" = upgrade ]; then
+    if [ "$VERSION" = latest ]; then
+        _base="${BASE_URL:-https://dl.wei1xuan.com}"
+        VERSION=$(curl -fsSL --max-time 15 "${_base%/}/version.txt") || die "Cannot pin remote download; specify --version"
+    fi
+    upload_upgrade_helper "$VERSION" ''
+else
+    scp "${SCP_OPTS[@]}" "$SH_SCRIPT" "${TARGET}:${REMOTE_SCRIPT}" \
+        || die "scp upload failed. Check router SSH access and disk space."
+fi
 ok "Upload complete."
 
 # ── build remote command ──────────────────────────────────────────────────────

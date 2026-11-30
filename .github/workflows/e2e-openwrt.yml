@@ -106,6 +106,9 @@ jobs:
           python3 -m pip install 'PyYAML==6.0.2'
           python3 tests/e2e/test_openwrt_scripts.py
           python3 tests/e2e/test_clashforgectl_reset.py
+          python3 tests/e2e/test_upgrade_dependencies.py
+          python3 tests/e2e/test_upgrade_helper_source.py
+          python3 tests/e2e/vm/test_transparent_https.py
           python3 tests/e2e/test_mihomo_download.py
           python3 tests/e2e/test_probe_contract.py
           python3 tests/e2e/test_subscription_contract.py
@@ -211,14 +214,29 @@ jobs:
           path: "*.ipk"
           retention-days: 1
 
+      - name: Fetch pinned beta.63 upgrade baseline
+        run: |
+          curl -fsSL --retry 2 --max-time 180 -o "$RUNNER_TEMP/beta63.ipk" \
+            https://github.com/wujun4code/clashforge/releases/download/v0.1.0-beta.63/clashforge_0.1.0-beta.63_x86_64.ipk
+          printf '%s  %s\n' ddc3326b68fef5951560d99cd92cacfc242ced05163c21da864850ad1d338a71 "$RUNNER_TEMP/beta63.ipk" | sha256sum -c -
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipk-beta63-x86_64
+          path: ${{ runner.temp }}/beta63.ipk
+          retention-days: 1
+
   # ────────────────────────────────────────────────────────────────────────────
   # Job 2: E2E 测试 — 在 self-hosted runner 上执行，只消费 artifact，不编译代码
   # ────────────────────────────────────────────────────────────────────────────
   e2e-openwrt:
     name: OpenWrt E2E — Full Lifecycle
     runs-on: [self-hosted, openwrt-x86]
+    concurrency:
+      group: openwrt-x86-lifecycle-vm
+      cancel-in-progress: false
     needs: build
-    timeout-minutes: 25
+    timeout-minutes: 35
 
     steps:
       - name: Checkout (test scripts only)
@@ -226,6 +244,7 @@ jobs:
 
       # ── Step 0: OpenWrt VM 存活检测 + 按需冷启动 ──────────────────────────
       - name: "[Step 0] Ensure OpenWrt VM is running"
+        id: vm
         run: |
           VM_DISK="/home/jun/vms/openwrt/openwrt-new.qcow2"
           VM_PID_FILE="/tmp/openwrt-vm.pid"
@@ -236,17 +255,25 @@ jobs:
             ssh $SSH_OPTS root@127.0.0.1 "echo ok" >/dev/null 2>&1
           }
 
+          verify_guest() {
+            ssh $SSH_OPTS root@127.0.0.1 'test -f /etc/openwrt_release && grep -Eq "QEMU|Standard PC" /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor' || { echo 'Refusing non-QEMU/non-OpenWrt SSH target'; exit 1; }
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          }
+
           if vm_alive; then
+            verify_guest
             echo "✅ OpenWrt VM 已就绪，继续测试"
             exit 0
           fi
 
           echo "⚠️  VM 未响应，尝试冷启动..."
 
-          # 清理可能残留的旧进程
+          # Never signal a host process based solely on an old/reused PID.
           if [ -f "$VM_PID_FILE" ]; then
             OLD_PID=$(cat "$VM_PID_FILE")
-            kill "$OLD_PID" 2>/dev/null || true
+            if [[ "$OLD_PID" =~ ^[1-9][0-9]*$ ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+              echo 'Existing VM PID is live but SSH is unavailable; refusing to replace it.'; exit 1
+            fi
             rm -f "$VM_PID_FILE"
           fi
 
@@ -256,7 +283,7 @@ jobs:
             -machine type=q35,accel=kvm \
             -cpu host -smp 2 -m 512M \
             -drive file="$VM_DISK",if=virtio,format=qcow2 \
-            -netdev user,id=net0,hostfwd=tcp::2222-:22 \
+            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
             -device virtio-net-pci,netdev=net0 \
             -serial file:"$CONSOLE_LOG" \
             -display none -daemonize -pidfile "$VM_PID_FILE"
@@ -267,6 +294,7 @@ jobs:
           DEADLINE=$(($(date +%s) + 120))
           while [ "$(date +%s)" -lt "$DEADLINE" ]; do
             if vm_alive; then
+              verify_guest
               echo "✅ VM SSH 已就绪"
               exit 0
             fi
@@ -284,6 +312,11 @@ jobs:
         with:
           name: ipk-e2e-x86_64
           path: /tmp/e2e-ipk/
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipk-beta63-x86_64
+          path: ${{ runner.temp }}/e2e-beta63
 
       # ── Step 2: 基准状态快照（VM 内）──────────────────────────────────────
       - name: "[Step 2] Record baseline state"
@@ -314,6 +347,8 @@ jobs:
       # ── Step 4: 安装 IPK + 完备性检测 ────────────────────────────────────
       - name: "[Step 4] Install IPK & verify"
         id: install
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
 
@@ -331,9 +366,8 @@ jobs:
           _ssh "[ -f /etc/metaclash/clashforge_ed25519 ] && [ ! -s /etc/metaclash/clashforge_ed25519 ] && rm -f /etc/metaclash/clashforge_ed25519 || true"
           sleep 1
 
-          # 更新 opkg 包列表，使 ca-bundle 等依赖进入 hash
-          # 不运行此步骤时 --nodeps 仍会因 pkg_hash_check_unresolved 失败而报"架构不兼容"
-          _ssh "opkg update 2>&1 | tail -3"
+          # Fetch metadata only. Acquiring ip-full is the upgrader's responsibility.
+          _ssh 'opkg update >/dev/null 2>&1' || { echo 'OpenWrt feed refresh failed'; exit 1; }
 
           # 传输 IPK（OpenWrt 无 sftp-server，用 ssh + cat）
           _ssh "cat > /tmp/clashforge.ipk" < "$IPK_LOCAL"
@@ -347,16 +381,21 @@ jobs:
           echo "IPK 传输完成 — 本地: ${LOCAL_SIZE} bytes，路由器收到: ${IPK_SIZE} bytes"
           [ "$IPK_SIZE" = "$LOCAL_SIZE" ] || (echo "IPK 传输不完整：本地 ${LOCAL_SIZE} bytes，路由器只收到 ${IPK_SIZE} bytes（SSH 连接可能被中途打断，重跑一次即可）" && exit 1)
 
-          # --nodeps skips package dependencies, so install the product's full
-          # iproute2 requirement explicitly and fail on repository/install errors.
-          _ssh "opkg update && opkg install ip-full && ip -N -d -o rule show >/dev/null"
-          # Test-only dependency: TUN DNS probes must query the discovered core
+
+          # Test-only dependencies: a private fixture release server and DNS tools.
+          _ssh 'command -v uhttpd >/dev/null || opkg install uhttpd'
+          # TUN DNS probes must query the discovered core
           # port. BusyBox nslookup cannot replace dig's explicit-port query.
           _ssh "opkg install bind-dig && command -v dig >/dev/null && dig -v"
           # Test-only VM prerequisite: load the real kernel driver; never create
           # or substitute a device node. Any install/load/device failure is fatal.
           _ssh 'opkg install kmod-tun && modprobe tun && test -c /dev/net/tun && { if test -r /sys/class/misc/tun/dev; then tun_dev=$(cat /sys/class/misc/tun/dev) && test "$tun_dev" = 10:200; fi; }'
-          _ssh "opkg install --nodeps --force-downgrade /tmp/clashforge.ipk"
+          _ssh 'cat > /tmp/e2e-beta63.ipk' < "$RUNNER_TEMP/e2e-beta63/beta63.ipk"
+          _ssh 'printf "%s  %s\n" ddc3326b68fef5951560d99cd92cacfc242ced05163c21da864850ad1d338a71 /tmp/e2e-beta63.ipk | sha256sum -c -'
+          printf '%s\n' "$EXPECTED_VERSION" | _ssh 'cat > /tmp/e2e-candidate-version'
+          _ssh 'cat > /tmp/e2e-clashforgectl.sh' < scripts/clashforgectl.sh
+          _ssh 'cat > /tmp/e2e-upgrade-beta63.sh' < tests/e2e/vm/upgrade-beta63.sh
+          _ssh 'sh /tmp/e2e-upgrade-beta63.sh'
 
           # 安装内核模块
           _ssh "opkg install kmod-nft-tproxy kmod-nf-tproxy 2>/dev/null | grep -v 'up to date' || true"
@@ -369,8 +408,7 @@ jobs:
           _ssh "modprobe nft_redir 2>&1 && echo '✓ nft_redir loaded' || echo '⚠ nft_redir modprobe failed (may be built-in)'"
           _ssh "lsmod 2>/dev/null | grep -E '^nf_nat|^nft_redir' || echo '⚠ nf_nat/nft_redir not in lsmod (may be built-in)'"
 
-          # 启动服务
-          _ssh "/etc/init.d/clashforge start"
+          # The upgrade itself must have restarted the service.
 
           # 等待 API 就绪（最多 30s）
           _ssh "i=0; while [ \$i -lt 30 ]; do \
@@ -379,21 +417,7 @@ jobs:
                 done"
 
           if ! _ssh "wget -q -O /dev/null --timeout=2 http://127.0.0.1:7777/api/v1/status 2>/dev/null"; then
-            echo "=== API 未就绪 — 诊断信息 ==="
-            echo "--- syslog (clashforge) ---"
-            _ssh "logread 2>/dev/null | grep -i clashforge | tail -40" || true
-            echo "--- 进程列表 ---"
-            _ssh "ps w 2>/dev/null | grep -v grep | grep -E 'clashforge|mihomo'" || true
-            echo "--- 端口 7777 ---"
-            _ssh "ss -tlnp 2>/dev/null | grep ':7777'" || true
-            echo "--- 二进制 ---"
-            _ssh "ls -la /usr/bin/clashforge /usr/bin/mihomo-clashforge 2>&1" || true
-            echo "--- 配置文件 ---"
-            _ssh "cat /etc/metaclash/config.toml 2>/dev/null" || true
-            echo "--- 直接运行（捕获启动日志，最多 5s）---"
-            _ssh "/usr/bin/clashforge -config /etc/metaclash/config.toml >/tmp/cf-diag.log 2>&1 & CF_PID=\$!; sleep 4; kill \$CF_PID 2>/dev/null || true; cat /tmp/cf-diag.log 2>/dev/null || true" || true
-            echo "=== 诊断结束 ==="
-            echo "API 未就绪"
+            echo 'Candidate API not ready. Private config and raw daemon logs are not printed.'
             exit 1
           fi
 
@@ -486,16 +510,16 @@ jobs:
           reuse_subscription: 'true'
           scenario_label: 'Scenario 2/2 — dnsmasq_mode=replace'
 
-      # This is a TUN control-plane scenario, not mixed-port/LAN acceptance.
-      - name: "[TUN] IPv4/fw4 startup + strict core DNS (not LAN TCP/UDP)"
+      - name: "[TUN] IPv4/fw4 startup, strict core DNS and router-originated transparent HTTPS"
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'command -v dig >/dev/null || { echo "TUN scenario requires bind-dig in the VM image" >&2; exit 1; }; test -c /dev/net/tun || { echo "TUN driver/device missing in VM; test will not manufacture it" >&2; exit 1; }'
           _ssh 'cat > /tmp/e2e-setup-launch-tun.sh' < tests/e2e/vm/setup-launch-tun.sh
           _ssh 'REUSE_SUBSCRIPTION=true sh /tmp/e2e-setup-launch-tun.sh'
+          _ssh 'sh /tmp/e2e-transparent-https.sh tun'
 
       - name: "[TUN] Stop and verify cleanup"
-        if: always()
+        if: always() && steps.vm.outputs.verified == 'true'
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'cat > /tmp/e2e-stop-verify.sh' < tests/e2e/vm/stop-verify.sh
@@ -514,7 +538,7 @@ jobs:
 
       # ── Step 9: 紧急清理 ──────────────────────────────────────────────────
       - name: "[Step 9] Emergency cleanup"
-        if: always()
+        if: always() && steps.vm.outputs.verified == 'true'
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
 

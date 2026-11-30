@@ -722,10 +722,11 @@ jobs:
 
             ```sh
             cd /tmp
-            wget -O clashforge-latest-x86_64.ipk https://dl.wei1xuan.com/clashforge-latest-x86_64.ipk
-            opkg install --nodeps ./clashforge-latest-x86_64.ipk
-            /etc/init.d/clashforge enable
-            /etc/init.d/clashforge restart
+            opkg update && opkg install ca-bundle ip-full &&
+              ip -N -d -o rule show >/dev/null &&
+              wget -O clashforge-latest-x86_64.ipk https://dl.wei1xuan.com/clashforge-latest-x86_64.ipk &&
+              opkg install ./clashforge-latest-x86_64.ipk &&
+              /etc/init.d/clashforge enable && /etc/init.d/clashforge restart
             ```
 
             安装完成后打开：`http://<OpenWrt-IP>:7777`
@@ -750,19 +751,19 @@ jobs:
             #### x86_64（PC 路由 / x86 OpenWrt）
             ```sh
             wget https://github.com/wujun4code/clashforge/releases/download/${{ steps.ver.outputs.tag }}/clashforge_${{ steps.ver.outputs.pkg_version }}_x86_64.ipk
-            opkg install --nodeps clashforge_${{ steps.ver.outputs.pkg_version }}_x86_64.ipk
+            opkg install ./clashforge_${{ steps.ver.outputs.pkg_version }}_x86_64.ipk
             ```
 
             #### AArch64 通用（Cortex-A72/A73/A55，NanoPi R4S/R5S 等）
             ```sh
             wget https://github.com/wujun4code/clashforge/releases/download/${{ steps.ver.outputs.tag }}/clashforge_${{ steps.ver.outputs.pkg_version }}_aarch64_generic.ipk
-            opkg install --nodeps clashforge_${{ steps.ver.outputs.pkg_version }}_aarch64_generic.ipk
+            opkg install ./clashforge_${{ steps.ver.outputs.pkg_version }}_aarch64_generic.ipk
             ```
 
             #### AArch64 Cortex-A53（Raspberry Pi 3, MT7981/MT7986/MT7622 等）
             ```sh
             wget https://github.com/wujun4code/clashforge/releases/download/${{ steps.ver.outputs.tag }}/clashforge_${{ steps.ver.outputs.pkg_version }}_aarch64_cortex-a53.ipk
-            opkg install --nodeps clashforge_${{ steps.ver.outputs.pkg_version }}_aarch64_cortex-a53.ipk
+            opkg install ./clashforge_${{ steps.ver.outputs.pkg_version }}_aarch64_cortex-a53.ipk
             ```
 
             ### 手动安装 APK（OpenWrt 25.12+）
