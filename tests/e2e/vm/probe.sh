@@ -65,9 +65,9 @@ fi
 _proxy_curl() {
     _proxy_url="${MIXED_PORT_URL:-http://127.0.0.1:${MIXED_PORT}}"
     if [ -n "$PROXY_AUTH" ]; then
-        curl --proxy "$_proxy_url" --proxy-user "$PROXY_AUTH" "$@"
+        curl -q --noproxy '' --proxy "$_proxy_url" --proxy-user "$PROXY_AUTH" "$@"
     else
-        curl --proxy "$_proxy_url" "$@"
+        curl -q --noproxy '' --proxy "$_proxy_url" "$@"
     fi
 }
 
@@ -93,10 +93,10 @@ info "直连基准 IP: $(mask_ip "$DIRECT_IP")"
 # 本机显式 mixed 请求不经过 LAN 客户端入口，不能证明 PREROUTING 透明接管。
 # running 始终通过显式 mixed 代理采集出口 IP（未给 URL 时使用本机默认端口）。
 if [ "$PHASE" = "running" ]; then
-    CURRENT_IP=$(_proxy_curl -sf --max-time 10 https://api.ipify.org 2>/dev/null || echo "FAILED")
+    CURRENT_IP=$(_proxy_curl -4fsS --max-time 20 --retry 1 https://api.ipify.org/ 2>/dev/null || echo "FAILED")
     info "当前出口 IP（显式 mixed 代理）: $(mask_ip "$CURRENT_IP")"
 else
-    CURRENT_IP=$(curl -sf --max-time 10 https://api.ipify.org 2>/dev/null || echo "FAILED")
+    CURRENT_IP=$(curl -q --noproxy '*' -4fsS --max-time 20 --retry 1 https://api.ipify.org/ 2>/dev/null || echo "FAILED")
     info "当前出口 IP: $(mask_ip "$CURRENT_IP")"
 fi
 
@@ -133,7 +133,7 @@ case "$PHASE" in
                     "出口 IP = 代理节点 IP ≠ 直连 IP" \
                     "请求失败"
             fi
-        elif [ -n "$PROXY_NODE_IP" ] && [ "$CURRENT_IP" = "$PROXY_NODE_IP" ]; then
+        elif [ "$CURRENT_IP" != "$DIRECT_IP" ] && [ -n "$PROXY_NODE_IP" ] && [ "$CURRENT_IP" = "$PROXY_NODE_IP" ]; then
             record PASS PR-01 "出口 IP（显式 mixed 代理）" \
                 "curl api.ipify.org（显式 mixed 代理）" \
                 "出口 IP = 代理节点 IP ($(mask_ip "$PROXY_NODE_IP"))" \

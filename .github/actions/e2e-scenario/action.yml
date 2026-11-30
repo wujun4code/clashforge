@@ -33,6 +33,9 @@ inputs:
     default: 'anytls'
 
 outputs:
+  restored:
+    description: 'Subsequent modes may run only after successful setup, verified stop and restored probe'
+    value: ${{ steps.setup.outcome == 'success' && steps.stop.outcome == 'success' && steps.probe_stopped.outcome == 'success' }}
   proxy_auth:
     description: 'Proxy authentication (user:pass)'
     value: ${{ steps.setup.outputs.proxy_auth }}
@@ -127,6 +130,10 @@ runs:
            MIHOMO_DNS_PORT='${{ steps.setup.outputs.dns_port }}' \
            sh /tmp/e2e-probe.sh" 2>&1 | python3 tests/e2e/host/guest-status.py
 
+    - name: Verified transparent router and LAN paths
+      if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+      shell: bash
+      run: |
         ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 \
           'cat > /tmp/e2e-transparent-https.sh' < tests/e2e/vm/transparent-https.sh
         ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 \

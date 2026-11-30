@@ -83,6 +83,12 @@ elif '-w' in args:
             if '--proxy' in args:
                 self.assertEqual(args[args.index('--proxy-user')+1], 'fixture:password')
 
+    def test_equal_baseline_and_node_is_not_distinct_egress(self):
+        (self.snapshot / 'direct-ip').write_text('203.0.113.2\n')
+        result, _, text = self.run_probe()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('IP 未变化', text)
+
     def test_running_failures_are_not_transparent_claims(self):
         result, calls, text = self.run_probe(url='http://127.0.0.1:7893', fail=True)
         self.assertNotEqual(result.returncode, 0)

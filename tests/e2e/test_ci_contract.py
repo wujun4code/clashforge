@@ -68,7 +68,14 @@ class WorkflowContracts(unittest.TestCase):
         tun = next(s for s in steps if 'TUN driver/device missing' in s.get('run', ''))
         self.assertIn('test -c /dev/net/tun ||', tun['run'])
         self.assertNotIn('continue-on-error', tun)
-        self.assertNotIn('if', tun)
+        # Run even after an earlier traffic failure, but never with dirty
+        # takeover state. A skipped or failed TUN *must* fail the final job.
+        self.assertEqual(tun['if'], "${{ !cancelled() && steps.replace.outputs.restored == 'true' }}")
+        gate = next(s for s in steps if s.get('id') == 'matrix_gate')
+        self.assertEqual(gate['if'], '${{ !cancelled() }}')
+        self.assertNotIn('continue-on-error', gate)
+        self.assertIn('steps.tun.outcome', gate['env']['OUTCOMES'])
+        self.assertEqual(gate['run'], 'test "$OUTCOMES" = success/success/success/success/success/success')
         self.assertNotRegex(command, r'\b(?:mknod|ln)\b')
 
     def test_openwrt_tun_provision_failures_stop_install(self):

@@ -34,14 +34,20 @@ export E2E_CONTROLLER_PORT E2E_MODE
 # Keep the original exact curl path and non-baseline assertion. A held TLS
 # socket to the same synthetic destination permits an exact controller read.
 /tmp/e2e-lan-client router-witness "$fake" || fail 'router transparent flow not verified'
-[ "$egress" != "$direct" ] || fail 'transparent egress equals the direct baseline'
-echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-baseline egress)"
+result=0
+if [ "$egress" = "$direct" ]; then
+    echo "transparent HTTPS ($mode): transparent egress equals the direct baseline" >&2
+    result=1
+else
+    echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-baseline egress)"
+fi
 # Separate packet stack: its source address is NOT assigned to this router;
 # packets enter via a netifd LAN device. No fallback to a router socket.
 sh /tmp/e2e-lan-link.sh check
 if [ "$mode" = tun ]; then before=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward counter unavailable'; fi
-E2E_FAKE_POOL="$pool" /tmp/e2e-lan-client || fail 'actual LAN client failed'
+E2E_FAKE_POOL="$pool" /tmp/e2e-lan-client || result=1
 if [ "$mode" = tun ]; then
     after=$(sh /tmp/e2e-lan-link.sh tun-count) || fail 'owned TUN forward rule disappeared'
     [ "$after" -gt "$before" ] || fail 'LAN traffic did not increment the owned Meta forward rule'
 fi
+exit "$result"

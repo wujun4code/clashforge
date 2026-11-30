@@ -99,8 +99,11 @@ func probe(ctx context.Context, s *stack.Stack, pool netip.Prefix, direct netip.
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 65))
 	egress, e := netip.ParseAddr(strings.TrimSpace(string(b)))
-	if err != nil || len(b) > 64 || e != nil || !egress.Is4() || egress == direct {
-		return errors.New("LAN egress invalid or unchanged")
+	if err != nil || len(b) > 64 || e != nil || !egress.Is4() {
+		return errors.New("LAN echo response is not one valid IPv4 address")
+	}
+	if egress == direct {
+		return errors.New("LAN verified TLS egress equals the direct baseline")
 	}
 	return nil
 }

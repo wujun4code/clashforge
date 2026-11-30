@@ -112,7 +112,7 @@ func TestIndependentLANStack(t *testing.T) {
 		name, pool, direct string
 		tls                *tls.Config
 		want               string
-	}{{"DNS+verified TLS", "28.18.0.0/16", "203.0.113.9", trusted, ""}, {"DNS not synthetic", "198.18.0.0/16", "203.0.113.9", trusted, "LAN DNS did not return an address in the active fake-IP pool"}, {"bad certificate", "28.18.0.0/16", "203.0.113.9", &tls.Config{RootCAs: x509.NewCertPool()}, "LAN transparent HTTPS/TLS failed"}, {"direct leak", "28.18.0.0/16", "198.51.100.9", trusted, "LAN egress invalid or unchanged"}} {
+	}{{"DNS+verified TLS", "28.18.0.0/16", "203.0.113.9", trusted, ""}, {"DNS not synthetic", "198.18.0.0/16", "203.0.113.9", trusted, "LAN DNS did not return an address in the active fake-IP pool"}, {"bad certificate", "28.18.0.0/16", "203.0.113.9", &tls.Config{RootCAs: x509.NewCertPool()}, "LAN transparent HTTPS/TLS failed"}, {"equal egress", "28.18.0.0/16", "198.51.100.9", trusted, "LAN verified TLS egress equals the direct baseline"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
