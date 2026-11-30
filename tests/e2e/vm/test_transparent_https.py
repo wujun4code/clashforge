@@ -71,6 +71,14 @@ esac'''}
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertNotIn('198.51.100.9', result.stdout)
 
+    def test_distinct_private_egress_diagnostics(self):
+        for response, reason in [('203.0.113.8', 'equals the direct baseline'), ('html', 'not one valid IPv4')]:
+            with self.subTest(reason=reason):
+                result = self.run_probe(mode='tproxy', EXIT_IP=response)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn(response, result.stderr)
+
     def test_reject_false_positives(self):
         for failure in ({'TLS_OK': '0'}, {'EXIT_IP': '203.0.113.8'}, {'EXIT_IP': 'html'},
                         {'IFACE': 'eth0'}, {'FAKE': '198.51.100.99'}, {'POOL': ''},

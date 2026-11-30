@@ -27,7 +27,8 @@ direct=$(cat /tmp/cf-snapshot/direct-ip)
 ipv4 "$direct" || fail 'invalid direct baseline'
 egress=$(curl -q --proxy '' --noproxy '*' -4fsS --max-time 20 --retry 1 \
     --resolve "$name:443:$fake" "https://$name/" 2>/dev/null) || fail 'verified TLS GET to synthetic destination failed'
-ipv4 "$egress" && [ "$egress" != "$direct" ] || fail 'invalid or direct egress'
+ipv4 "$egress" || fail 'echo response is not one valid IPv4 address'
+[ "$egress" != "$direct" ] || fail 'transparent egress equals the direct baseline'
 echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-baseline egress)"
 # Separate packet stack: its source address is NOT assigned to this router;
 # packets enter via a netifd LAN device. No fallback to a router socket.
