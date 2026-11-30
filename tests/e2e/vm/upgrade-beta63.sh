@@ -70,7 +70,10 @@ mkdir -p "$feed/releases/$candidate"
 printf '%s\n' "$candidate" >"$feed/version.txt"
 ln "$ipk" "$feed/releases/$candidate/clashforge_${candidate#v}_x86_64.ipk"
 mirror=http://127.0.0.1:18781
-uhttpd -f -p 127.0.0.1:18781 -h "$feed" >"$work/mirror.log" 2>&1 &
+# uhttpd requires the other-read bit on static files even as root. Only
+# public artifacts live in the docroot; the enclosing work dir stays 0700.
+chmod 644 "$feed/version.txt" "$ipk"
+uhttpd -f -D -S -p 127.0.0.1:18781 -h "$feed" >"$work/mirror.log" 2>&1 &
 mirror_pid=$!
 sleep 1
 kill -0 "$mirror_pid" && [ "$(curl --noproxy '*' -fsS --max-time 3 "$mirror/version.txt")" = "$candidate" ] || fail 'loopback release mirror unavailable'

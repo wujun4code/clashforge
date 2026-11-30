@@ -258,64 +258,7 @@ jobs:
       - name: "[Step 0] Ensure OpenWrt VM is running"
         id: vm
         run: |
-          VM_DISK="/home/jun/vms/openwrt/openwrt-new.qcow2"
-          VM_PID_FILE="/tmp/openwrt-vm.pid"
-          CONSOLE_LOG="/home/jun/vms/openwrt/console.log"
-          SSH_OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=5 -p 2222"
-
-          vm_alive() {
-            ssh $SSH_OPTS root@127.0.0.1 "echo ok" >/dev/null 2>&1
-          }
-
-          verify_guest() {
-            ssh $SSH_OPTS root@127.0.0.1 'test -f /etc/openwrt_release && grep -Eq "QEMU|Standard PC" /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor' || { echo 'Refusing non-QEMU/non-OpenWrt SSH target'; exit 1; }
-            echo 'verified=true' >> "$GITHUB_OUTPUT"
-          }
-
-          if vm_alive; then
-            verify_guest
-            echo "✅ OpenWrt VM 已就绪，继续测试"
-            exit 0
-          fi
-
-          echo "⚠️  VM 未响应，尝试冷启动..."
-
-          # Never signal a host process based solely on an old/reused PID.
-          if [ -f "$VM_PID_FILE" ]; then
-            OLD_PID=$(cat "$VM_PID_FILE")
-            if [[ "$OLD_PID" =~ ^[1-9][0-9]*$ ]] && kill -0 "$OLD_PID" 2>/dev/null; then
-              echo 'Existing VM PID is live but SSH is unavailable; refusing to replace it.'; exit 1
-            fi
-            rm -f "$VM_PID_FILE"
-          fi
-
-          # 冷启动 VM
-          qemu-system-x86_64 \
-            -name openwrt \
-            -machine type=q35,accel=kvm \
-            -cpu host -smp 2 -m 512M \
-            -drive file="$VM_DISK",if=virtio,format=qcow2 \
-            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
-            -device virtio-net-pci,netdev=net0 \
-            -serial file:"$CONSOLE_LOG" \
-            -display none -daemonize -pidfile "$VM_PID_FILE"
-
-          echo "VM 已启动（PID=$(cat $VM_PID_FILE)），等待 SSH 就绪..."
-
-          # 最多等待 120 秒
-          DEADLINE=$(($(date +%s) + 120))
-          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-            if vm_alive; then
-              verify_guest
-              echo "✅ VM SSH 已就绪"
-              exit 0
-            fi
-            sleep 5
-          done
-
-          echo "❌ VM 120 秒内未就绪，打印控制台日志："
-          tail -50 "$CONSOLE_LOG" 2>/dev/null || echo "(无日志)"
-          exit 1
+          bash tests/e2e/vm/runner-overlay.sh start
 
       # ── Step 1: 下载 IPK artifact ──────────────────────────────────────────
       - name: "[Step 1] Download IPK artifact"
@@ -379,7 +322,7 @@ jobs:
           sleep 1
 
           # Fetch metadata only. Acquiring ip-full is the upgrader's responsibility.
-          _ssh 'opkg update >/dev/null 2>&1' || { echo 'OpenWrt feed refresh failed'; exit 1; }
+          _ssh 'sh -s' < tests/e2e/vm/refresh-feeds.sh
 
           # 传输 IPK（OpenWrt 无 sftp-server，用 ssh + cat）
           _ssh "cat > /tmp/clashforge.ipk" < "$IPK_LOCAL"
@@ -597,4 +540,8 @@ jobs:
         if: always() && steps.vm.outputs.verified == 'true'
         run: |
           ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 'if test -d /tmp/e2e-lanclient-owned; then sh /tmp/e2e-lan-link.sh cleanup; fi'
+
+      - name: Dispose owned QEMU overlay
+        if: always()
+        run: bash tests/e2e/vm/runner-overlay.sh stop
 
