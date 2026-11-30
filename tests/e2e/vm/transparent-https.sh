@@ -20,27 +20,27 @@ fake=$(printf '%s\n' "$answer" | awk '/^[0-9.]+$/{print;exit}')
 ipv4 "$fake" || fail 'no IPv4 DNS answer'
 awk -v a="$fake" -v pool="$pool" 'function num(s, x,n,i,r){n=split(s,x,"[.]");if(n!=4)exit 1;for(i=1;i<=4;i++){if(x[i]!~/^[0-9]+$/||x[i]>255)exit 1;r=r*256+x[i]}return r}
 BEGIN{if(split(pool,p,"/")!=2 || p[2]!~/^[0-9]+$/ || p[2]<1 || p[2]>32)exit 1;b=1;for(i=p[2];i<32;i++)b*=2;exit (int(num(a)/b)!=int(num(p[1])/b))}' || fail 'DNS answer outside active fake-IP pool'
-if [ "$mode" = tun ]; then
-    ip -4 route get "$fake" | grep -Eq ' dev Meta( |$)' || fail 'synthetic destination not routed into Meta'
-fi
 direct=$(cat /tmp/cf-snapshot/direct-ip)
 ipv4 "$direct" || fail 'invalid direct baseline'
-egress=$(curl -q --proxy '' --noproxy '*' -4fsS --max-time 20 --retry 1 \
-    --resolve "$name:443:$fake" "https://$name/" 2>/dev/null) || fail 'verified TLS GET to synthetic destination failed'
-ipv4 "$egress" || fail 'echo response is not one valid IPv4 address'
 E2E_CONTROLLER_PORT=$(get "$api/api/v1/config" | jsonfilter -e '@.data.ports.mihomo_api')
 E2E_MODE=$mode
 export E2E_CONTROLLER_PORT E2E_MODE
+result=0
+# Run both independent packet sources even when one fails. Any failed
+# assertion still fails the scenario; never substitute the other path.
+(
+if [ "$mode" = tun ]; then
+    ip -4 route get "$fake" | grep -Eq ' dev Meta( |$)' || fail 'synthetic destination not routed into Meta'
+fi
+egress=$(curl -q --proxy '' --noproxy '*' -4fsS --max-time 20 --retry 1 \
+    --resolve "$name:443:$fake" "https://$name/" 2>/dev/null) || fail "verified TLS GET to synthetic destination failed (curl=$?)"
+ipv4 "$egress" || fail 'echo response is not one valid IPv4 address'
 # Keep the original exact curl path and non-baseline assertion. A held TLS
 # socket to the same synthetic destination permits an exact controller read.
 /tmp/e2e-lan-client router-witness "$fake" || fail 'router transparent flow not verified'
-result=0
-if [ "$egress" = "$direct" ]; then
-    echo "transparent HTTPS ($mode): transparent egress equals the direct baseline" >&2
-    result=1
-else
-    echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-baseline egress)"
-fi
+[ "$egress" != "$direct" ] || fail 'transparent egress equals the direct baseline'
+echo "PASS $mode router-originated transparent IPv4 HTTPS (TLS verified, non-baseline egress)"
+) || result=1
 # Separate packet stack: its source address is NOT assigned to this router;
 # packets enter via a netifd LAN device. No fallback to a router socket.
 sh /tmp/e2e-lan-link.sh check

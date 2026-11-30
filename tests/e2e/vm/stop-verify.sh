@@ -94,8 +94,8 @@ IP_RULE_AFTER=$(ip rule list 2>/dev/null)
 IP_RULE_BEFORE=$(cat "$SNAPSHOT_DIR/ip-rule.before" 2>/dev/null || echo "")
 
 # 检查是否有启动时新增的 fwmark/lookup 规则仍残留
-CF_IP_RULES=$(echo "$IP_RULE_AFTER" | grep -E "fwmark" | grep -v "$(echo "$IP_RULE_BEFORE" | grep -E "fwmark")" 2>/dev/null || echo "")
-if [ -z "$CF_IP_RULES" ]; then
+cf_marks() { grep -E 'fwmark (0x1a3|0x1a4)(/|[[:space:]])' || :; }
+if [ "$(printf '%s\n' "$IP_RULE_AFTER" | cf_marks)" = "$(printf '%s\n' "$IP_RULE_BEFORE" | cf_marks)" ]; then
     RULE_COUNT=$(echo "$IP_RULE_AFTER" | wc -l)
     BEFORE_COUNT=$(echo "$IP_RULE_BEFORE" | wc -l)
     if [ "$RULE_COUNT" = "$BEFORE_COUNT" ]; then
@@ -104,7 +104,7 @@ if [ -z "$CF_IP_RULES" ]; then
         record WARN SV-04 "ip rule 策略路由已还原" "ip rule 条数与 Step 2 快照一致" "规则数变化: 快照 $BEFORE_COUNT → 当前 $RULE_COUNT（可能有残留）"
     fi
 else
-    record FAIL SV-04 "ip rule 策略路由已还原" "clashforge 添加的 fwmark 规则已清除" "残留规则: $CF_IP_RULES"
+    record FAIL SV-04 "ip rule 策略路由已还原" "clashforge 添加的 fwmark 规则已清除" "项目 mark 的规则与基准不一致"
 fi
 
 # ── SV-05: dnsmasq.d 还原 ─────────────────────────────────────────────────────

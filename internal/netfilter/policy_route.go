@@ -18,18 +18,20 @@ func applyTProxyPolicyRouting(enableIPv6 bool) error {
 		return err
 	}
 	commands := [][]string{
-		{"rule", "add", "fwmark", fwMark, "table", routeTable},
+		// OpenWrt ip-full can default new rules to proto 0. Request the
+		// exact protocol used by our existing narrow cleanup selector.
+		{"rule", "add", "fwmark", fwMark, "table", routeTable, "protocol", "boot"},
 		{"route", "add", "local", "default", "dev", "lo", "table", routeTable},
 	}
 	if enableIPv6 {
 		commands = append(commands,
-			[]string{"-6", "rule", "add", "fwmark", fwMark, "table", routeTable},
+			[]string{"-6", "rule", "add", "fwmark", fwMark, "table", routeTable, "protocol", "boot"},
 			[]string{"-6", "route", "add", "local", "default", "dev", "lo", "table", routeTable},
 		)
 	}
 	// OUTPUT only marks IPv4 fake-IP destinations, so no IPv6 OUTPUT route.
 	commands = append(commands,
-		[]string{"rule", "add", "fwmark", fwMarkOutput, "table", routeTableOutput},
+		[]string{"rule", "add", "fwmark", fwMarkOutput, "table", routeTableOutput, "protocol", "boot"},
 		[]string{"route", "add", "local", "default", "dev", "lo", "table", routeTableOutput},
 	)
 	for _, args := range commands {

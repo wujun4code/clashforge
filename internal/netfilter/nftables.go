@@ -238,6 +238,11 @@ table inet metaclash {
         # Skip router-originated traffic UNLESS it was re-routed by tproxy_output
         # (those packets carry {{ .FWMarkOutput }} and must be tproxied, not skipped).
         fib saddr type local meta mark != {{ .FWMarkOutput }} return
+{{ if .EnableDNSRedirect }}        # Leave forwarded IPv4 DNS for the owned dstnat redirect below mangle.
+        # Otherwise a non-private LAN gateway is TProxied and our own mark
+        # causes dns_redirect to skip it while dnsmasq is disabled.
+        meta nfproto ipv4 fib saddr type != local meta l4proto { tcp, udp } th dport 53 return
+{{ end -}}
         ip daddr @bypass_ipv4 return
 {{ if .EnableIPv6 }}
         ip6 daddr @bypass_ipv6 return
