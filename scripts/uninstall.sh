@@ -25,6 +25,9 @@ else
     log "$BIN_PATH does not exist (already uninstalled)"
 fi
 
+# Private immutable CLI/companion generations created by the paired installer.
+rm -rf "$INSTALL_DIR/.clashforgectl-releases"
+
 # ── 2. Remove the PATH entry we added, identified by our own marker comment ───
 # install.sh only ever appends "$MARKER\nexport PATH=...\n" as a pair — strip
 # exactly that pair, nothing else in the file.

@@ -44,7 +44,7 @@ class RouterUpgrade(unittest.TestCase):
  *) exit 1 ;;
 esac''')
         stub(self.bin / 'opkg', '''case "$1" in
- status) [ -f "$ROOT/$2" ] && printf 'Package: %s\\nStatus: install ok installed\\n' "$2" ;;
+ status) [ -f "$ROOT/$2" ] || exit 1; printf 'Package: %s\\nStatus: install ok installed\\n' "$2"; [ "$2" != clashforge ] || cat "$ROOT/pkg-version" ;;
  update) [ "$FAIL" != update ] ;;
  install) shift; for arg do case "$arg" in
    ip-full|ca-bundle) [ "$FAIL" != install ] || exit 9
@@ -53,10 +53,12 @@ esac''')
    *) : ;;
  esac; done; exit 0 ;;
  --noaction) [ "$FAIL" != solver ] ;;
- files) printf 'Package clashforge files:\\n%s/usr/share/metaclash/preflight.sh\\n' "$ROOT" ;;
+ files) printf 'Package clashforge files:\\n'; cat "$ROOT/inventory" ;;
  *) exit 1 ;;
 esac''')
         (self.root / 'usr/share/metaclash/preflight.sh').touch()
+        (self.root / 'inventory').write_text(str(self.root / 'usr/share/metaclash/preflight.sh') + '\n')
+        (self.root / 'pkg-version').write_text('Version: 0.1.0-beta.65\n')
         (self.root / 'clashforge').touch()
         stub(self.bin / 'pgrep', '[ -f "$ROOT/running" ]')  # never provide real PIDs
         stub(self.root / 'etc/init.d/clashforge', '''case "$1" in
@@ -167,6 +169,20 @@ done; exit 1''')
         self.assertTrue((self.root / 'usr/share/metaclash/preflight.sh').exists())
         self.assertTrue(self.ipk.exists())
         self.assert_no_broad_cleanup()
+
+    def test_beta63_purge_accepts_real_old_layout_but_not_incomplete_inventory(self):
+        (self.root / 'usr/share/metaclash/preflight.sh').unlink()
+        (self.root / 'pkg-version').write_text('Version: 0.1.0-beta.63\n')
+        files = [self.root / p for p in ('etc/init.d/clashforge', 'usr/bin/clashforge', 'usr/bin/mihomo-clashforge', 'usr/share/metaclash/country.mmdb', 'usr/share/metaclash/GeoIP.dat', 'usr/share/metaclash/GeoSite.dat')]
+        for p in files[1:]:
+            p.parent.mkdir(parents=True, exist_ok=True); p.write_text('package owned'); p.chmod(0o755)
+        (self.root / 'inventory').write_text('\n'.join(map(str, files[:-1])) + '\n')
+        self.assert_preserved(self.upgrade('--purge'))
+        (self.root / 'inventory').write_text('\n'.join(map(str, files)) + '\n')
+        res = self.upgrade('--purge')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(all(p.is_file() for p in files))
+        self.assertIn('mode = "none"', self.old.read_text())
 
     def test_dry_run_does_not_install_dependencies_or_touch_old_service(self):
         res = self.upgrade('--dry-run', '--purge')

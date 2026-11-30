@@ -2957,6 +2957,12 @@ function Send-UpgradeHelper([string]$ReleaseTag, [string]$Helper) {
                 if ($Mirror) { $url = "$($Mirror.TrimEnd('/'))/$url" }
                 Invoke-WebRequest -Uri $url -OutFile $Helper -TimeoutSec 60 -UseBasicParsing -ErrorAction Stop
             }
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/wujun4code/clashforge/releases/tags/$ReleaseTag" -TimeoutSec 30 -ErrorAction Stop
+            $assets = @($release.assets | Where-Object { $_.name -ceq 'clashforgectl.sh' })
+            $digest = 'sha256:' + (Get-FileHash -LiteralPath $Helper -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($release.tag_name -cne $ReleaseTag -or $assets.Count -ne 1 -or $assets[0].digest -cne $digest) {
+                throw 'Helper does not match the SHA256 of the tagged GitHub release asset; no upload'
+            }
         }
         if ((Get-Content -LiteralPath $Helper -Tail 1 -ErrorAction Stop) -cne '# clashforgectl: upgrade-dependencies-v1') {
             throw 'Outdated installer. For historical/local IPKs use -LocalIpkFile with the current clashforgectl.sh alongside this CLI.'
@@ -3508,3 +3514,4 @@ Ok "Done."
     }
     if ($CleanupLocalIpk -and $LocalIpk) { Remove-Item -LiteralPath $LocalIpk -Force -ErrorAction SilentlyContinue }
 }
+# clashforgectl: paired-client-v1

@@ -2,6 +2,8 @@
 """Exercise release/legacy-download helper selection without SSH or HTTP."""
 from pathlib import Path
 import os
+import hashlib
+import json
 import shutil
 import subprocess
 import tempfile
@@ -20,7 +22,7 @@ class HelperSource(unittest.TestCase):
         self.bin = self.r / 'bin'
         self.bin.mkdir()
         (self.r / 'uploaded').mkdir()
-        for name in ('bash', 'dirname', 'basename', 'mkdir', 'mktemp', 'rm', 'wc', 'tr', 'grep', 'awk', 'head', 'tail', 'cut', 'cat', 'cp', 'sed'):
+        for name in ('bash', 'dirname', 'basename', 'mkdir', 'mktemp', 'rm', 'wc', 'tr', 'grep', 'awk', 'head', 'tail', 'cut', 'cat', 'cp', 'sed', 'python3'):
             path = shutil.which(name)
             assert path is not None, name
             (self.bin / name).symlink_to(path)
@@ -29,6 +31,8 @@ class HelperSource(unittest.TestCase):
         shutil.copy(self.scripts / 'clashforgectl', self.cli)
         self.sidecar = self.r / 'clashforgectl.sh'
         self.sidecar.write_text('#!/bin/sh\n# stale\n')
+        body = f'#!/bin/sh\n# candidate\n{MARK}\n'.encode()
+        (self.r / 'release.json').write_text(json.dumps({'tag_name': TAG, 'assets': [{'name': 'clashforgectl.sh', 'digest': 'sha256:' + hashlib.sha256(body).hexdigest()}]}))
         for prog, script in {'ssh': '''case "$*" in
  *'mktemp -d /tmp/cf-ctl.XXXXXX') echo /tmp/cf-ctl.abc123 ;;
  *'rm -rf /tmp/cf-ctl.abc123') exit 0 ;;
@@ -41,8 +45,9 @@ exit 0''',
  -o) out="$2"; shift ;; http*) url="$1" ;; esac; shift; done
 printf '%s\\n' "$url" >> "$ROOT/requests"
 case "$url" in
+ https://api.github.com/repos/wujun4code/clashforge/releases/tags/"$TAG") cat "$ROOT/release.json" ;;
  */version.txt) echo "$TAG" ;;
- */clashforgectl.sh) [ "$FAIL" != fetch ] || exit 22; printf '#!/bin/sh\\n# candidate\\n' > "$out"; [ "$FAIL" != stale ] && echo "$MARK" >> "$out"; exit 0 ;;
+ */clashforgectl.sh) [ "$FAIL" != fetch ] || exit 22; printf '#!/bin/sh\\n# candidate\\n' > "$out"; [ "$FAIL" != tamper ] || echo 'exit 7' >> "$out"; [ "$FAIL" != stale ] && echo "$MARK" >> "$out"; exit 0 ;;
  *.ipk) printf 'recorded candidate IPK' > "$out" ;;
  *) exit 2 ;; esac''',
                              'mktemp': r'''exec /usr/bin/mktemp "${@/\/tmp\//$TMPDIR/}"'''
@@ -80,7 +85,7 @@ case "$url" in
         self.assertFalse(any(url.endswith('.ipk') for url in requests))
 
     def test_stale_or_unavailable_release_helper_never_invokes_upgrade(self):
-        for failure in ('fetch', 'stale'):
+        for failure in ('fetch', 'stale', 'tamper'):
             with self.subTest(failure=failure):
                 res = self.run_cli('--version', TAG, failure=failure)
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -119,13 +124,17 @@ function Invoke-WebRequest {
     if ($Uri -like '*/clashforgectl.sh') {
         if ($env:FAIL -eq 'fetch') { throw 'offline: helper unavailable' }
         $body = "#!/bin/sh`n# candidate`n"
+        if ($env:FAIL -eq 'tamper') { $body += "exit 7`n" }
         if ($env:FAIL -ne 'stale') { $body += "$env:MARK`n" }
         [IO.File]::WriteAllText($OutFile, $body); return
     }
     if ($Uri -like '*.ipk') { [IO.File]::WriteAllBytes($OutFile,[byte[]](31,139)); return }
     throw 'unexpected URL'
 }
-function Invoke-RestMethod { throw 'unexpected release lookup' }
+function Invoke-RestMethod { param($Uri,$TimeoutSec,$ErrorAction)
+ if ($Uri -cne "https://api.github.com/repos/wujun4code/clashforge/releases/tags/$env:TEST_TAG") { throw 'untrusted metadata URL' }
+ Get-Content "$env:ROOT/release.json" -Raw | ConvertFrom-Json
+}
 $p = @{Router='offline.invalid'; Action='upgrade'; BaseUrl='https://release.invalid'}
 if ($env:PIN) {$p.Version=$env:PIN}
 if ($env:REMOTE_DL) {$p.RemoteDownload=$true}

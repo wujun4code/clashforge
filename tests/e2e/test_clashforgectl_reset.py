@@ -41,10 +41,11 @@ class ClashforgeReset(unittest.TestCase):
             tool = shutil.which(name)
             assert tool, f'missing sandbox prerequisite: {name}'
             (self.bin / name).symlink_to(tool)
-        for name in ('ip', 'nft', 'uci', 'pgrep', 'service', 'modprobe', 'mknod', 'ssh'):
+        for name in ('nft', 'uci', 'pgrep', 'service', 'modprobe', 'mknod', 'ssh'):
             self.executable(self.bin / name,
                             'echo "${0##*/} $*" >> "$CALLS"\nexit 1\n')
         self.executable(self.bin / 'logger', 'echo "logger $*" >> "$CALLS"\n')
+        self.executable(self.bin / 'ip', 'echo "ip $*" >> "$CALLS"\n[ "$*" = "-N -d -o rule show" ]\n')
         self.executable(self.bin / 'sleep', 'exit 0\n')
         (self.root / 'dev').mkdir()
         (self.root / 'dev/null').symlink_to('/dev/null')
@@ -61,6 +62,8 @@ class ClashforgeReset(unittest.TestCase):
         self.executable(self.bin / 'opkg', '''printf 'opkg %s\\n' "$*" >> "$CALLS"
 case "$1" in
  files) cat "$PACKAGE_FILES" ;;
+ status) case "$2" in ca-bundle|ip-full) printf 'Package: %s\\nStatus: install ok installed\\n' "$2" ;; *) exit 1 ;; esac ;;
+ --noaction) [ "$2" = install ] ;;
  install) exit 0 ;; # same-version install is a no-op; never restore assets
  *) exit 1 ;;
 esac
@@ -161,6 +164,7 @@ start_service
         before = self.config.read_bytes()
         result = self.run_cli('upgrade', '--local-ipk', str(self.ipk), FAIL_START='1')
         self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn('service start failed', result.stderr)
         self.assertNotIn(' installed!', result.stderr)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertTrue(self.ipk.exists())

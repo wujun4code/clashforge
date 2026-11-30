@@ -1108,6 +1108,13 @@ upload_upgrade_helper() (
             [ -z "$BASE_URL" ] && curl -fsSL --max-time 60 -o "$helper" "${MIRROR:+${MIRROR%/}/}$gh" \
                 || die "Cannot download installer for $tag; no stale helper fallback"
         fi
+        # Never use a mirror's metadata to authenticate code executed as root.
+        curl -fsS --max-time 30 "https://api.github.com/repos/wujun4code/clashforge/releases/tags/$tag" | \
+            python3 -c 'import hashlib,json,sys
+r=json.load(sys.stdin); tag,path=sys.argv[1:]; digest="sha256:"+hashlib.sha256(open(path,"rb").read()).hexdigest()
+matched=[a.get("digest") for a in r["assets"] if a.get("name")=="clashforgectl.sh"]
+sys.exit(0 if r.get("tag_name")==tag and matched==[digest] else 1)' "$tag" "$helper" \
+            || die "Cannot authenticate helper against GitHub release SHA256 (requires python3); no upload"
     fi
     [ -f "$helper" ] && [ "$(tail -n 1 "$helper")" = '# clashforgectl: upgrade-dependencies-v1' ] \
         || die "Missing or outdated installer. For historical/local IPKs use --local-ipk with the current clashforgectl.sh alongside this CLI."
@@ -1529,3 +1536,4 @@ fi
 
 ok ""
 ok "Done."
+# clashforgectl: paired-client-v1

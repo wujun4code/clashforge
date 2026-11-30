@@ -639,10 +639,21 @@ cmd_reset() {
   # install, so reset must leave every installed support asset intact itself.
   _package_files=$(opkg files clashforge) || die "Cannot read installed package file list; reset cancelled"
   [ -n "$_package_files" ] || die "Empty package file list; reset cancelled"
-  printf '%s\n' "$_package_files" | grep -Fxq '/usr/share/metaclash/preflight.sh' \
-    || die "Package file list lacks preflight helper; reset cancelled"
-  [ -f /usr/share/metaclash/preflight.sh ] && [ -r /usr/share/metaclash/preflight.sh ] \
-    || die "Packaged preflight helper is missing or unreadable; reset cancelled"
+  if printf '%s\n' "$_package_files" | grep -Fxq '/usr/share/metaclash/preflight.sh'; then
+    [ -f /usr/share/metaclash/preflight.sh ] && [ -r /usr/share/metaclash/preflight.sh ] \
+      || die "Packaged preflight helper is missing or unreadable; reset cancelled"
+  elif [ "$SUBCOMMAND" = upgrade ] && [ "$PURGE" = 1 ] &&
+       package_installed clashforge && printf '%s\n' "$_status" | grep -Fxq 'Version: 0.1.0-beta.63'; then
+    # The published beta.63 IPK predates preflight.sh. Verify its own layout
+    # (including every package asset under the directories reset will clean).
+    for _owned in /etc/init.d/clashforge /usr/bin/clashforge /usr/bin/mihomo-clashforge \
+                  /usr/share/metaclash/country.mmdb /usr/share/metaclash/GeoIP.dat /usr/share/metaclash/GeoSite.dat; do
+      printf '%s\n' "$_package_files" | grep -Fxq "$_owned" && [ -f "$_owned" ] && [ -r "$_owned" ] \
+        || die "Incomplete beta.63 package inventory; refusing purge"
+    done
+  else
+    die "Package file list lacks preflight helper; reset cancelled"
+  fi
 
   # During upgrade let the running daemon release only its owned resources.
   if [ "$SUBCOMMAND" = upgrade ]; then stop_for_upgrade; else restore_system_state; fi
