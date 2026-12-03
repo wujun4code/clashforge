@@ -63,7 +63,7 @@ func installStartupWatchdog(cfg *config.MetaclashConfig, subManager *subscriptio
 	return recoveryMu
 }
 
-func startupNetfilterConfig(cfg *config.MetaclashConfig) netfilter.Config {
+func startupNetfilterConfig(cfg *config.MetaclashConfig, cm *core.CoreManager) netfilter.Config {
 	return netfilter.Config{
 		Mode: cfg.Network.Mode, FirewallBackend: cfg.Network.FirewallBackend,
 		TProxyPort: cfg.Ports.TProxy, DNSPort: cfg.Ports.DNS,
@@ -71,7 +71,8 @@ func startupNetfilterConfig(cfg *config.MetaclashConfig) netfilter.Config {
 		BypassFakeIP:      shouldBypassFakeIPOnStartup(cfg), BypassCIDR: cfg.Network.BypassCIDR,
 		EnableIPv6: cfg.Network.IPv6, DropQUIC: cfg.Network.DropQUIC,
 		WANInterface: cfg.Network.WANInterface, TunDevice: cfg.Network.TUN.Device,
-		FakeIPRange: config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
+		TunRelayOwner: cm.TUNRelayOwner(cfg.Network.TUN.Stack),
+		FakeIPRange:   config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
 	}
 }
 
@@ -139,7 +140,7 @@ func recoverStartupTakeover(ctx context.Context, cfg *config.MetaclashConfig, sm
 		return false, fmt.Errorf("netfilter manager is not initialized")
 	}
 	if nf != nil && !strict {
-		*nf = *netfilter.NewManager(startupNetfilterConfig(cfg))
+		*nf = *netfilter.NewManager(startupNetfilterConfig(cfg, cm))
 	}
 	if err := cm.Restart(ctx); err != nil {
 		return false, fmt.Errorf("restart watchdog core with generated runtime: %w", err)

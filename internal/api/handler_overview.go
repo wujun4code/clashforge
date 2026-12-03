@@ -1530,6 +1530,7 @@ func refreshNetfilterManager(deps Dependencies) error {
 		DropQUIC:          deps.Config.Network.DropQUIC,
 		WANInterface:      deps.Config.Network.WANInterface,
 		TunDevice:         deps.Config.Network.TUN.Device,
+		TunRelayOwner:     deps.Core.TUNRelayOwner(deps.Config.Network.TUN.Stack),
 		FakeIPRange:       config.ReadRuntimeFakeIPRange(deps.Config.Core.RuntimeDir),
 	})
 	if err := deps.Netfilter.Cleanup(); err != nil {

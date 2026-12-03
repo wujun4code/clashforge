@@ -233,12 +233,12 @@ _find_tag_with_ipk_asset() {
   '
 }
 
-# Check gzip magic bytes (1f 8b) — catches HTML error pages saved as .ipk
+# Reject HTML and truncated gzip downloads before invoking opkg.
+# Minimal OpenWrt BusyBox images may omit od, so validate with gunzip -t.
 _is_valid_gzip() {
   _f="$1"
   [ -f "$_f" ] || return 1
-  _magic=$(od -An -N2 -tx1 "$_f" 2>/dev/null | tr -d ' \n')
-  [ "$_magic" = "1f8b" ]
+  gunzip -t < "$_f" 2>/dev/null
 }
 
 resolve_version() {
@@ -314,7 +314,8 @@ download_ipk() {
   PKG_VER="${TAG#v}"
   IPK_NAME="clashforge_${PKG_VER}_${IPK_ARCH}.ipk"
   GH_URL="https://github.com/${REPO}/releases/download/${TAG}/${IPK_NAME}"
-  TMP_IPK="/tmp/${IPK_NAME}"
+  _dl_dir="${_upgrade_dir:-/tmp}"
+  TMP_IPK="${_dl_dir}/${IPK_NAME}"
 
   log "Version : $TAG"
   log "Package : $IPK_NAME"
@@ -736,8 +737,95 @@ TOML
 # ══════════════════════════════════════════════════════════════════════════════
 # SUBCOMMAND: upgrade
 # ══════════════════════════════════════════════════════════════════════════════
+package_installed() {
+  _pkg_status=$(opkg status "$1" 2>/dev/null) || return 1
+  printf '%s\n' "$_pkg_status" | grep -qE '^Status: [^ ]+ [^ ]+ installed$'
+}
+
+configured_network_mode() {
+  [ -r /etc/metaclash/config.toml ] || { echo "none"; return 0; }
+  awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    {
+      line = trim($0)
+      if (line ~ /^#/ || line == "") next
+      if (line ~ /^\[/) {
+        sub(/[ \t]*#.*$/, "", line)
+        current = substr(line, 2, length(line)-2)
+        next
+      }
+      if (current == "network" && line ~ /^mode[ \t]*=/) {
+        sub(/^[^=]*=[ \t]*/, "", line)
+        sub(/[ \t]*#.*$/, "", line)
+        gsub(/^["\047]|["\047]$/, "", line)
+        print line
+        found = 1
+        exit
+      }
+    }
+    END { if (!found) print "none" }
+  ' /etc/metaclash/config.toml 2>/dev/null || echo "none"
+}
+
+ensure_upgrade_dependencies() {
+  _use_nodeps=0
+  set --
+  package_installed ca-bundle || set -- "$@" ca-bundle
+  if ! package_installed ip-full || ! ip -N -d -o rule show >/dev/null 2>&1; then
+    set -- "$@" ip-full
+  fi
+  if [ "$#" -gt 0 ]; then
+    log "Installing recommended/required packages before upgrade: $*"
+    if ! (opkg update && opkg install "$@"); then
+      warn "Could not install $* from router feeds"
+    fi
+    hash -r 2>/dev/null || true
+  fi
+  if package_installed ca-bundle && package_installed ip-full && ip -N -d -o rule show >/dev/null 2>&1; then
+    _use_nodeps=0
+    return 0
+  fi
+  # Without ip-full, TUN mode cannot run safely. Abort before stopping the
+  # existing service so a TUN router is never left down.
+  if [ "$PURGE" != "1" ]; then
+    _cfg_mode=$(configured_network_mode)
+    if [ "$_cfg_mode" = "tun" ]; then
+      die "TUN mode requires ip-full (opkg update && opkg install ip-full); upgrade cancelled before stopping ClashForge"
+    fi
+  fi
+  if ! ip -N -d -o rule show >/dev/null 2>&1; then
+    warn "ip-full is unavailable — TProxy will run in BusyBox ip compatibility mode; TUN mode requires ip-full"
+  fi
+  _use_nodeps=1
+}
+
 cmd_upgrade() {
   log "Upgrading ClashForge..."
+
+  # Validate or download the candidate IPK BEFORE stopping the running service,
+  # so a missing file or network failure never interrupts an active router.
+  _upgrade_dir=""
+  if [ -n "$LOCAL_IPK" ]; then
+    log "Using pre-staged local IPK: $LOCAL_IPK"
+    [ -f "$LOCAL_IPK" ] && [ -s "$LOCAL_IPK" ] || die "--local-ipk path not found or empty on router: $LOCAL_IPK"
+    TMP_IPK="$LOCAL_IPK"
+    _cleanup_ipk=0
+    if [ "$PURGE" = "1" ]; then
+      case "$LOCAL_IPK" in
+        /tmp/clashforge*|/tmp/metaclash*)
+          _upgrade_dir=$(mktemp -d /tmp/cf-upgrade.XXXXXX) || die "Cannot create temporary upgrade directory"
+          cp "$LOCAL_IPK" "$_upgrade_dir/candidate.ipk" || die "Cannot stage local IPK outside postrm cleanup paths"
+          TMP_IPK="$_upgrade_dir/candidate.ipk"
+          _cleanup_ipk=1 ;;
+      esac
+    fi
+  else
+    _upgrade_dir=$(mktemp -d /tmp/cf-upgrade.XXXXXX) || die "Cannot create temporary upgrade directory"
+    download_ipk
+    _cleanup_ipk=1
+  fi
+
+  ensure_upgrade_dependencies
 
   # ── Snapshot running state BEFORE we stop anything ─────────────────────────
   # If clashforge was running (processes alive or takeover tables present or
@@ -769,20 +857,17 @@ cmd_upgrade() {
     restore_system_state
   fi
 
-  if [ -n "$LOCAL_IPK" ]; then
-    log "Using pre-staged local IPK: $LOCAL_IPK"
-    [ -f "$LOCAL_IPK" ] || die "--local-ipk path not found on router: $LOCAL_IPK"
-    TMP_IPK="$LOCAL_IPK"
-    _cleanup_ipk=0
+  if [ "$_use_nodeps" = "0" ]; then
+    log "Installing via opkg (--force-downgrade)..."
+    opkg install --force-downgrade "$TMP_IPK" \
+      || die "opkg install failed"
   else
-    download_ipk
-    _cleanup_ipk=1
+    log "Installing via opkg (--nodeps --force-downgrade)..."
+    opkg install --nodeps --force-downgrade "$TMP_IPK" \
+      || die "opkg install failed"
   fi
-
-  log "Installing via opkg (--nodeps --force-downgrade)..."
-  opkg install --nodeps --force-downgrade "$TMP_IPK" \
-    || die "opkg install failed"
   [ "${_cleanup_ipk:-1}" = "1" ] && rm -f "$TMP_IPK" || true
+  [ -n "${_upgrade_dir:-}" ] && rm -rf "$_upgrade_dir" || true
   ok "opkg install complete"
 
   # ── Re-enable and start the service if it was running before upgrade ────────

@@ -173,7 +173,8 @@ func startQuickstartCore(ctx context.Context, deps Deps) error {
 			BypassFakeIP:      !cfg.DNS.Enable || !cfg.DNS.ApplyOnStart || !strings.EqualFold(strings.TrimSpace(cfg.DNS.Mode), "fake-ip"),
 			BypassCIDR:        cfg.Network.BypassCIDR, EnableIPv6: cfg.Network.IPv6,
 			DropQUIC: cfg.Network.DropQUIC, WANInterface: cfg.Network.WANInterface,
-			TunDevice: cfg.Network.TUN.Device, FakeIPRange: config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
+			TunRelayOwner: deps.Core.TUNRelayOwner(cfg.Network.TUN.Stack),
+			TunDevice:     cfg.Network.TUN.Device, FakeIPRange: config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
 		})
 		if err := deps.Netfilter.Cleanup(); err != nil {
 			return fmt.Errorf("cleanup previous takeover: %w", err)

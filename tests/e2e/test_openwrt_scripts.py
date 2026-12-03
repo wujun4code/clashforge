@@ -95,16 +95,37 @@ procd_add_reload_trigger() {{ echo "trigger $*" >> "$CALLS"; }}
         self.assertEqual(self.config.read_text(), before)
         self.assertIn(f'procd_param command {self.root}/usr/bin/clashforge -config {self.config}', self.log())
 
-    def test_busybox_ip_blocks_policy_modes_before_dispatch(self):
-        self.executable(self.bin / "ip", 'echo "BusyBox v1.36.1" >&2\nexit 1\n')
-        for mode in ("tproxy", "tun"):
-            with self.subTest(mode=mode):
-                self.write_config(mode)
-                result = self.run_init()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("ip-full", self.log())
-                self.assertIn("protocol ownership", self.log())
-                self.assertNotIn("procd_open", self.log())
+    def test_busybox_ip_blocks_tun_and_allows_tproxy_compat(self):
+        # BusyBox ip rejects -N/-d but supports basic ip -4 rule/route show.
+        self.executable(
+            self.bin / "ip",
+            'printf "ip %s\\n" "$*" >> "$CALLS"\n'
+            'case "$*" in *"-N"*|*"-d"*) echo "BusyBox v1.37.0" >&2; exit 1 ;; esac\n'
+            'exit 0\n',
+        )
+        # TUN still requires ip-full protocol ownership and must fail closed.
+        self.write_config("tun")
+        result = self.run_init()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ip-full", self.log())
+        self.assertIn("protocol ownership", self.log())
+        self.assertNotIn("procd_open", self.log())
+
+        # TProxy works in BusyBox ip compatibility mode with a warning.
+        self.calls.unlink(missing_ok=True)
+        self.write_config("tproxy")
+        result = self.run_init()
+        self.assertEqual(result.returncode, 0, result.stderr + self.log())
+        self.assertIn("BusyBox ip compatibility mode", self.log())
+        self.assertIn("procd_open", self.log())
+
+        # Completely broken ip (even ip -4 rule show fails) must block TProxy.
+        self.calls.unlink(missing_ok=True)
+        self.executable(self.bin / "ip", 'echo "BusyBox v1.37.0" >&2\nexit 1\n')
+        result = self.run_init()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ip-full", self.log())
+        self.assertNotIn("procd_open", self.log())
 
     def test_core_check_without_timeout_uses_bounded_daemon_helper(self):
         self.write_config()

@@ -132,7 +132,7 @@ func main() {
 
 	// Netfilter
 	dnsMode := dns.DnsmasqMode(cfg.DNS.DnsmasqMode)
-	nfManager := netfilter.NewManager(startupNetfilterConfig(cfg))
+	nfManager := netfilter.NewManager(startupNetfilterConfig(cfg, coreManager))
 
 	recoveryMu := installStartupWatchdog(cfg, subManager, coreManager, nfManager)
 

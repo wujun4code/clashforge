@@ -81,10 +81,10 @@ func TestQUICNftOutputPolicyRouting(t *testing.T) {
 	}
 	commands := readCommands(t, path)
 	for _, want := range []string{
-		"ip rule add fwmark " + fwMark + " table " + routeTable,
-		"ip -6 rule add fwmark " + fwMark + " table " + routeTable,
+		"ip rule add fwmark " + fwMark + " table " + routeTable + " protocol boot",
+		"ip -6 rule add fwmark " + fwMark + " table " + routeTable + " protocol boot",
 		"ip -6 route add local default dev lo table " + routeTable,
-		"ip rule add fwmark " + fwMarkOutput + " table " + routeTableOutput,
+		"ip rule add fwmark " + fwMarkOutput + " table " + routeTableOutput + " protocol boot",
 		"ip route add local default dev lo table " + routeTableOutput,
 	} {
 		if !strings.Contains(commands, want+"\n") {
@@ -145,11 +145,11 @@ func TestQUICIptablesCustomFakeIPRange(t *testing.T) {
 
 func TestQUICPolicyRoutingFailureIsReported(t *testing.T) {
 	commands := []string{
-		"ip rule add fwmark " + fwMark + " table " + routeTable,
+		"ip rule add fwmark " + fwMark + " table " + routeTable + " protocol boot",
 		"ip route add local default dev lo table " + routeTable,
-		"ip -6 rule add fwmark " + fwMark + " table " + routeTable,
+		"ip -6 rule add fwmark " + fwMark + " table " + routeTable + " protocol boot",
 		"ip -6 route add local default dev lo table " + routeTable,
-		"ip rule add fwmark " + fwMarkOutput + " table " + routeTableOutput,
+		"ip rule add fwmark " + fwMarkOutput + " table " + routeTableOutput + " protocol boot",
 		"ip route add local default dev lo table " + routeTableOutput,
 	}
 	for _, backend := range []string{"nftables", "iptables"} {
@@ -217,7 +217,7 @@ func TestQUICIptablesBackendParity(t *testing.T) {
 					"iptables -t mangle -A OUTPUT -j METACLASH_OUTPUT",
 					"iptables -t mangle -A METACLASH_OUTPUT -d 198.18.0.0/15 -p udp -j MARK --set-mark " + fwMarkOutput,
 					"iptables -t mangle -A METACLASH_OUTPUT -d 198.18.0.0/15 -p tcp -j MARK --set-mark " + fwMarkOutput,
-					"ip rule add fwmark " + fwMarkOutput + " table " + routeTableOutput,
+					"ip rule add fwmark " + fwMarkOutput + " table " + routeTableOutput + " protocol boot",
 				} {
 					if !strings.Contains(commands, want+"\n") {
 						t.Errorf("missing router-local fake-IP routing: %s", want)
@@ -231,7 +231,7 @@ func TestQUICIptablesBackendParity(t *testing.T) {
 						t.Errorf("disabled IPv6 must explicitly block global forwarding: %s", want)
 					}
 				}
-				if ipv6 && !strings.Contains(commands, "ip -6 rule add fwmark "+fwMark+" table "+routeTable+"\n") {
+				if ipv6 && !strings.Contains(commands, "ip -6 rule add fwmark "+fwMark+" table "+routeTable+" protocol boot\n") {
 					t.Error("IPv6 interception needs IPv6 policy routing")
 				}
 				if err := m.Cleanup(); err != nil {

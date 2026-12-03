@@ -26,6 +26,7 @@ func lifecycleDeps(t *testing.T) Dependencies {
 	cfg.Core.RuntimeDir = filepath.Join(dir, "run")
 	cfg.DNS.Enable = false
 	cfg.Network.Mode = "tun"
+	cfg.Network.TUN.Stack = "gvisor" // The harmless child does not run the mixed TCP relay.
 	cfg.Network.FirewallBackend = "nftables"
 	cfg.Network.IPv6 = false
 	cfg.Network.ApplyOnStart = true
