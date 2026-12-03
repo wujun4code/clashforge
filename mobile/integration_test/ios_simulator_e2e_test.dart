@@ -239,14 +239,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('vpn_toggle')), findsOneWidget);
       await tester.tap(find.byKey(const Key('vpn_toggle')));
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
       // On Simulator, NEPacketTunnelProvider cannot create a kernel utun; app
       // must handle this cleanly without crashing.
       expect(find.byKey(const Key('vpn_toggle')), findsOneWidget);
 
       await tester.tap(find.text('Subscriptions'));
       await tester.pumpAndSettle();
+      if (find.text('我的订阅').evaluate().isNotEmpty) {
+        await tester.tap(find.text('我的订阅'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.byKey(const ValueKey('panel_my_subscriptions')), findsOneWidget,
+          reason: 'My Subscriptions panel must open on iOS');
       expect(find.text('Active'), findsWidgets,
           reason: 'Imported subscription must remain Active on iOS');
 

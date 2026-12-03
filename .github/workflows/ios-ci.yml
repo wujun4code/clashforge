@@ -242,6 +242,11 @@ jobs:
         env:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
         run: |
+          # xcodebuild test shuts down the Simulator when RunnerTests completes;
+          # ensure it is booted and visible to `flutter devices` before running.
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          flutter devices
           flutter test integration_test/ios_simulator_e2e_test.dart \
             -d "$SIM_UDID" \
             "--dart-define=SUBSCRIPTION_URL=${SUBSCRIPTION_URL}" \

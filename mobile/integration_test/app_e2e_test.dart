@@ -581,6 +581,12 @@ void main() {
 
       await tester.tap(find.text('Subscriptions'));
       await tester.pumpAndSettle();
+      if (find.text('我的订阅').evaluate().isNotEmpty) {
+        await tester.tap(find.text('我的订阅'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.byKey(const ValueKey('panel_my_subscriptions')), findsOneWidget,
+          reason: 'My Subscriptions panel must open');
       expect(find.text('Active'), findsWidgets,
           reason: 'Imported subscription must remain Active after full lifecycle');
       _log('[PASS] Step 6b Subscription persistence verified');
