@@ -475,19 +475,27 @@ func TestMihomoBridgeFullLifecycleE2E(t *testing.T) {
 	if IsRunning() {
 		t.Fatal("IsRunning() still true after Stop()")
 	}
-	// Verify controller listener closed cleanly.
-	ctrlClosed := false
-	for i := 0; i < 20; i++ {
-		c, dialErr := net.DialTimeout("tcp", ctrlAddr, 300*time.Millisecond)
-		if dialErr != nil {
-			ctrlClosed = true
-			break
+	// Verify both mixed proxy and controller listeners closed cleanly.
+	for _, target := range []struct {
+		name string
+		addr string
+	}{
+		{"mixed proxy", mixedAddr},
+		{"controller", ctrlAddr},
+	} {
+		closed := false
+		for i := 0; i < 20; i++ {
+			c, dialErr := net.DialTimeout("tcp", target.addr, 300*time.Millisecond)
+			if dialErr != nil {
+				closed = true
+				break
+			}
+			_ = c.Close()
+			time.Sleep(200 * time.Millisecond)
 		}
-		_ = c.Close()
-		time.Sleep(200 * time.Millisecond)
-	}
-	if !ctrlClosed {
-		t.Fatal("controller port stayed open after Stop()")
+		if !closed {
+			t.Fatalf("%s port stayed open after Stop()", target.name)
+		}
 	}
 	restoredIP, err := probePublicIP("")
 	if err != nil {

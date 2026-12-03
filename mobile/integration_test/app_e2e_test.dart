@@ -347,6 +347,7 @@ void main() {
       );
 
       await _waitForExternalTunProbeIfRequired(baselineIp);
+      _milestone('round2_tun_ok');
 
       // ── Step 4.5: Full-lifecycle Settings checks while VPN is connected ───
       // Back from About → Settings
@@ -370,78 +371,93 @@ void main() {
       await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
       _log('[PASS] Step 4.5a Logs screen & native log history verified');
+      _milestone('step4_5a_logs_ok');
+
+      final filesDir = await VpnManager.getFilesDir();
 
       // 4.5b Runtime Profile live switch (Balanced → Battery Saver → Balanced)
       _log('Step 4.5b: switching Runtime Profile → Battery Saver (live restart)');
+      var pidBefore = await _currentMihomoPid();
       await _tapSettingsTile(tester, 'Runtime Profile');
       await _tapVisibleText(tester, 'Battery Saver');
       await _waitUntil(
         tester,
-        () =>
-            find.text('Current: Battery Saver').evaluate().isNotEmpty &&
-            find.text('Runtime profile applied').evaluate().isNotEmpty,
-        timeout: const Duration(seconds: 40),
-        label: 'Battery Saver applied',
+        () => find.text('Current: Battery Saver').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'Battery Saver subtitle',
       );
-      await _waitForCoreAndProxyReady(baselineIp,
-          label: 'Battery Saver profile');
-      await _waitUntilQuiet(
+      await _waitForLiveRestart(
         tester,
-        () => find.text('Runtime profile applied').evaluate().isEmpty,
-        timeout: const Duration(seconds: 5),
+        previousPid: pidBefore,
+        filesDir: filesDir,
+        expectedConfigSubstring: 'tcp-concurrent: false',
+        baselineIp: baselineIp,
+        label: 'Battery Saver profile',
       );
+      _milestone('step4_5b_battery_ok');
+
       _log('Step 4.5b: switching Runtime Profile → Balanced (live restart)');
+      pidBefore = await _currentMihomoPid();
       await _tapSettingsTile(tester, 'Runtime Profile');
       await _tapVisibleText(tester, 'Balanced');
       await _waitUntil(
         tester,
-        () =>
-            find.text('Current: Balanced').evaluate().isNotEmpty &&
-            find.text('Runtime profile applied').evaluate().isNotEmpty,
-        timeout: const Duration(seconds: 40),
-        label: 'Balanced applied',
+        () => find.text('Current: Balanced').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'Balanced subtitle',
       );
-      await _waitForCoreAndProxyReady(baselineIp, label: 'Balanced profile');
+      await _waitForLiveRestart(
+        tester,
+        previousPid: pidBefore,
+        filesDir: filesDir,
+        expectedConfigSubstring: 'tcp-concurrent: true',
+        baselineIp: baselineIp,
+        label: 'Balanced profile',
+      );
       _log('[PASS] Step 4.5b Runtime Profile live switch verified');
+      _milestone('step4_5b_balanced_ok');
 
       // 4.5c DNS Interception Mode live switch (Fake-IP → Redir-Host → Fake-IP)
       _log('Step 4.5c: switching DNS Mode → Redir-Host (live restart)');
+      pidBefore = await _currentMihomoPid();
       await _tapSettingsTile(tester, 'DNS Interception Mode');
       await _tapVisibleText(tester, 'Redir-Host');
       await _waitUntil(
         tester,
-        () =>
-            find.text('Current: redir-host').evaluate().isNotEmpty &&
-            find.text('DNS mode updated — VPN restarted').evaluate().isNotEmpty,
-        timeout: const Duration(seconds: 40),
-        label: 'Redir-Host applied',
+        () => find.text('Current: redir-host').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'Redir-Host subtitle',
       );
-      final filesDir = await VpnManager.getFilesDir();
-      final redirCfg = await File('$filesDir/config.yaml').readAsString();
-      expect(redirCfg, contains('enhanced-mode: redir-host'),
-          reason: 'Generated config must switch to redir-host');
-      await _waitForCoreAndProxyReady(baselineIp, label: 'Redir-Host DNS mode');
-      await _waitUntilQuiet(
+      await _waitForLiveRestart(
         tester,
-        () => find.text('DNS mode updated — VPN restarted').evaluate().isEmpty,
-        timeout: const Duration(seconds: 5),
+        previousPid: pidBefore,
+        filesDir: filesDir,
+        expectedConfigSubstring: 'enhanced-mode: redir-host',
+        baselineIp: baselineIp,
+        label: 'Redir-Host DNS mode',
       );
+      _milestone('step4_5c_redir_host_ok');
+
       _log('Step 4.5c: switching DNS Mode → Fake-IP (live restart)');
+      pidBefore = await _currentMihomoPid();
       await _tapSettingsTile(tester, 'DNS Interception Mode');
       await _tapVisibleText(tester, 'Fake-IP');
       await _waitUntil(
         tester,
-        () =>
-            find.text('Current: fake-ip').evaluate().isNotEmpty &&
-            find.text('DNS mode updated — VPN restarted').evaluate().isNotEmpty,
-        timeout: const Duration(seconds: 40),
-        label: 'Fake-IP applied',
+        () => find.text('Current: fake-ip').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'Fake-IP subtitle',
       );
-      final fakeIpCfg = await File('$filesDir/config.yaml').readAsString();
-      expect(fakeIpCfg, contains('enhanced-mode: fake-ip'),
-          reason: 'Generated config must restore fake-ip');
-      await _waitForCoreAndProxyReady(baselineIp, label: 'Fake-IP DNS mode');
+      await _waitForLiveRestart(
+        tester,
+        previousPid: pidBefore,
+        filesDir: filesDir,
+        expectedConfigSubstring: 'enhanced-mode: fake-ip',
+        baselineIp: baselineIp,
+        label: 'Fake-IP DNS mode',
+      );
       _log('[PASS] Step 4.5c DNS Interception Mode live switch verified');
+      _milestone('step4_5c_fake_ip_ok');
 
       // ── Step 5: Disconnect VPN ──────────────────────────────────────
       _log('Navigating back to Home');
@@ -498,6 +514,7 @@ void main() {
         },
       );
       _log('[PASS] Native rapid cancel/reconnect completed and service is off');
+      _milestone('round3_and_rapid_reconnect_ok');
 
       // ── Step 6: Per-App Routing & Subscription persistence ──────────
       _log('Step 6: verifying Per-App Routing & subscription persistence');
@@ -552,12 +569,14 @@ void main() {
         label: 'all apps routing restored',
       );
       _log('[PASS] Step 6a Per-App Routing save/restore verified');
+      _milestone('step6a_app_routing_ok');
 
       await tester.tap(find.text('Subscriptions'));
       await tester.pumpAndSettle();
       expect(find.text('Active'), findsWidgets,
           reason: 'Imported subscription must remain Active after full lifecycle');
       _log('[PASS] Step 6b Subscription persistence verified');
+      _milestone('step6b_complete');
 
       _log('=== E2E COMPLETE ✓ ===');
       await tester.pump(const Duration(milliseconds: 200));
@@ -571,6 +590,8 @@ void main() {
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 void _log(String msg) => debugPrint('[E2E] $msg');
+
+void _milestone(String id) => debugPrint('[E2E_MILESTONE] $id');
 
 String _widgetText(Finder f) {
   try {
@@ -750,34 +771,63 @@ Future<void> _tapVisibleText(WidgetTester tester, String text) async {
   await tester.pump();
 }
 
-Future<void> _waitForCoreAndProxyReady(
-  String baselineIp, {
+Future<int> _currentMihomoPid() async {
+  final info = await VpnManager.getSystemInfo();
+  final pid = info['mihomo_pid'];
+  return pid is num ? pid.toInt() : -1;
+}
+
+Future<void> _waitForLiveRestart(
+  WidgetTester tester, {
+  required int previousPid,
+  required String filesDir,
+  required String expectedConfigSubstring,
+  required String baselineIp,
   required String label,
 }) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 45));
+  final deadline = DateTime.now().add(const Duration(seconds: 60));
   Object? lastError;
   while (DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 500));
     try {
+      final info = await VpnManager.getSystemInfo();
+      final vpnRunning = info['vpn_running'] == true;
+      final mihomoRunning = info['mihomo_running'] == true;
+      final pid = info['mihomo_pid'] is num ? (info['mihomo_pid'] as num).toInt() : -1;
+      if (!vpnRunning || !mihomoRunning || pid <= 0 || pid == previousPid) {
+        lastError =
+            'waiting for new PID (vpn=$vpnRunning core=$mihomoRunning pid=$pid prev=$previousPid)';
+        await Future<void>.delayed(const Duration(seconds: 1));
+        continue;
+      }
+      final cfg = await File('$filesDir/config.yaml').readAsString();
+      if (!cfg.contains(expectedConfigSubstring)) {
+        lastError = 'config.yaml missing "$expectedConfigSubstring"';
+        await Future<void>.delayed(const Duration(seconds: 1));
+        continue;
+      }
       final verResp = await http
           .get(Uri.parse('http://127.0.0.1:9090/version'))
           .timeout(const Duration(seconds: 4));
-      if (verResp.statusCode == 200) {
-        await _assertExpectedProxyRoute();
-        final vpnIp = await _probeIpViaHttpProxy('127.0.0.1', 7890);
-        if (vpnIp.isNotEmpty && vpnIp != baselineIp) {
-          _log('[PASS] $label core & proxy ready ($baselineIp → $vpnIp)');
-          return;
-        }
-        lastError = 'proxy IP empty or unchanged ($vpnIp)';
-      } else {
+      if (verResp.statusCode != 200) {
         lastError = 'version HTTP ${verResp.statusCode}';
+        await Future<void>.delayed(const Duration(seconds: 2));
+        continue;
       }
+      await _assertExpectedProxyRoute();
+      final vpnIp = await _probeIpViaHttpProxy('127.0.0.1', 7890);
+      if (vpnIp.isNotEmpty && vpnIp != baselineIp) {
+        _log(
+            '[PASS] $label restarted (PID $previousPid → $pid) & proxy ready ($baselineIp → $vpnIp)');
+        return;
+      }
+      lastError = 'proxy IP empty or unchanged ($vpnIp)';
     } catch (e) {
       lastError = e;
     }
-    await Future<void>.delayed(const Duration(seconds: 3));
+    await Future<void>.delayed(const Duration(seconds: 2));
   }
-  fail('[E2E] Timed out waiting for $label core & proxy ready: $lastError');
+  fail('[E2E] Timed out waiting for $label live restart: $lastError');
 }
 
 // Probe a map of named URLs via mihomo HTTP proxy (127.0.0.1:7890).

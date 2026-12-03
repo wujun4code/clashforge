@@ -23,6 +23,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/hub/route"
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
@@ -114,6 +115,10 @@ func Stop() {
 		return
 	}
 	executor.Shutdown()
+	// executor.Shutdown() closes proxy/TUN listeners but leaves the RESTful
+	// controller HTTP server running; clear it explicitly so Stop() releases
+	// 127.0.0.1:9090 cleanly before a quick reconnect.
+	route.ReCreateServer(&route.Config{})
 	if stopCh != nil {
 		close(stopCh)
 		stopCh = nil

@@ -129,9 +129,10 @@ sleep 2
 echo "=== Private core log classification (counts only) ==="
 # Core logs can contain real subscription endpoints. Keep raw logcat local;
 # never print it or upload it as an unrestricted CI artifact.
-python3 - "$LOGCAT_FILE" <<'PY'
+python3 - "$LOGCAT_FILE" "$FLUTTER_LOG_FILE" <<'PY'
 import json
 from pathlib import Path
+import re
 import sys
 text = Path(sys.argv[1]).read_text(errors='replace').lower()
 patterns = {
@@ -144,6 +145,10 @@ patterns = {
 }
 print(json.dumps({key: sum(text.count(p) for p in values)
                   for key, values in patterns.items()}, sort_keys=True))
+# Emit only fixed single-token milestone IDs (zero URLs/IPs/errors).
+flutter_text = Path(sys.argv[2]).read_text(errors='replace')
+milestones = re.findall(r'\[E2E_MILESTONE\] ([a-z0-9_]+)', flutter_text)
+print("milestones:", json.dumps(milestones))
 PY
 if [ "$TEST_RC" -ne 0 ]; then
   exit "$TEST_RC"
