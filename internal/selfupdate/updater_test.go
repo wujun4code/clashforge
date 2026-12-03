@@ -210,6 +210,19 @@ func TestBuildUpgradeScript_StopBeforeInstall(t *testing.T) {
 	}
 }
 
+func TestBuildUpgradeScript_InstallsIPFullWhenMissing(t *testing.T) {
+	script := buildUpgradeScript("/tmp/test.ipk")
+	if !containsStr(script, "ip -N -d -o rule show") {
+		t.Error("upgrade script should probe ip-full capability")
+	}
+	if !containsStr(script, "opkg install ip-full") {
+		t.Error("upgrade script should attempt to install ip-full when missing")
+	}
+	if !containsStr(script, "opkg install --force-downgrade /tmp/test.ipk") {
+		t.Error("upgrade script should install without --nodeps when dependencies are satisfied")
+	}
+}
+
 // ── CaptureState ──────────────────────────────────────────────────────────
 
 func TestCaptureState_ReadsExistingFiles(t *testing.T) {

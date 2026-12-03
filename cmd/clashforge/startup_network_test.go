@@ -76,6 +76,7 @@ func startupLifecycleDeps(t *testing.T) (*config.MetaclashConfig, *subscription.
 	cfg.Core.RuntimeDir = t.TempDir()
 	cfg.Network.Mode = "tun"
 	cfg.Network.TUN.Device = "Meta"
+	cfg.Network.TUN.Stack = "gvisor" // The harmless child has no kernel TCP relay; exercise route/forward ownership.
 	cfg.Network.IPv6 = false
 	cfg.Network.ApplyOnStart = true
 	cfg.Network.FirewallBackend = "nftables"
@@ -100,7 +101,7 @@ func startupLifecycleDeps(t *testing.T) (*config.MetaclashConfig, *subscription.
 	}
 	cm := core.NewManager(core.CoreManagerConfig{Binary: binary, ConfigFile: filepath.Join(cfg.Core.RuntimeDir, "mihomo-config.yaml"), APIPort: apiPort})
 	t.Cleanup(func() { _ = cm.Stop() })
-	return cfg, subscription.NewManager(cfg.Core.DataDir), cm, netfilter.NewManager(startupNetfilterConfig(cfg)), record
+	return cfg, subscription.NewManager(cfg.Core.DataDir), cm, netfilter.NewManager(startupNetfilterConfig(cfg, cm)), record
 }
 
 // Exercise the registered production crash callback, not only the strategy helper.
@@ -447,7 +448,7 @@ func TestDaemonNetfilterConfigPreservesPolicy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg.Core.RuntimeDir, "mihomo-config.yaml"), []byte("dns:\n  fake-ip-range: 198.20.0.0/16\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	nfCfg := startupNetfilterConfig(cfg)
+	nfCfg := startupNetfilterConfig(cfg, nil)
 	if !nfCfg.EnableIPv6 || !nfCfg.DropQUIC || nfCfg.WANInterface != "test-wan" || nfCfg.FakeIPRange != "198.20.0.0/16" {
 		t.Fatalf("lost netfilter policy: %+v", nfCfg)
 	}
@@ -461,7 +462,7 @@ func TestDaemonTakeoverFailureBlocksDNS(t *testing.T) {
 	cfg, _, _, _, record := startupLifecycleDeps(t)
 	cfg.DNS.Enable = true
 	t.Setenv("CF_FAIL_COMMAND", "ip:-4 link show")
-	ready, err := applyStartupTakeover(cfg, netfilter.NewManager(startupNetfilterConfig(cfg)))
+	ready, err := applyStartupTakeover(cfg, netfilter.NewManager(startupNetfilterConfig(cfg, nil)))
 	if err == nil || ready {
 		t.Fatalf("failed takeover reported ready: %t, %v", ready, err)
 	}
@@ -475,7 +476,7 @@ func TestDaemonRejectsTUNReplaceBeforeMutation(t *testing.T) {
 	cfg, _, _, _, record := startupLifecycleDeps(t)
 	cfg.DNS.Enable = true
 	cfg.DNS.DnsmasqMode = "replace"
-	ready, err := applyStartupTakeover(cfg, netfilter.NewManager(startupNetfilterConfig(cfg)))
+	ready, err := applyStartupTakeover(cfg, netfilter.NewManager(startupNetfilterConfig(cfg, nil)))
 	if err == nil || ready {
 		t.Fatalf("TUN+replace accepted: %t %v", ready, err)
 	}
@@ -594,7 +595,7 @@ func TestWatchdogFailureNeverSetsUpDNS(t *testing.T) {
 func TestWatchdogAppliesBeforeDNS(t *testing.T) {
 	cfg, sm, cm, _, record := startupLifecycleDeps(t)
 	cfg.DNS.Enable = true
-	nf := netfilter.NewManager(startupNetfilterConfig(cfg))
+	nf := netfilter.NewManager(startupNetfilterConfig(cfg, nil))
 	ready, err := recoverStartupTakeover(context.Background(), cfg, sm, cm, nf)
 	if err != nil || !ready {
 		t.Fatalf("valid recovery: DNS=%t %v", ready, err)

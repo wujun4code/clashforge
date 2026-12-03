@@ -24,6 +24,8 @@ type Manager struct {
 	// Successful ownership and unfinished rollback are separate from readiness.
 	tunManaged        bool
 	tunPendingForward bool
+	tunPendingRelay   bool
+	tunRelay          *relayLease
 	tunPendingRoutes  []tunRouteSpec
 }
 
@@ -46,6 +48,8 @@ type Config struct {
 	// destinations is matched and redirected correctly even when it isn't
 	// the historical 198.18.0.0/16 default. Empty falls back to that default.
 	FakeIPRange string
+	// TunRelayOwner returns the supervised core PID for mixed/system TCP. gVisor has no kernel relay.
+	TunRelayOwner func() int
 }
 
 // NewManager creates a Manager and detects the appropriate backend.
@@ -97,13 +101,15 @@ func (m *Manager) Cleanup() error {
 		if !m.tunManaged {
 			return m.rollbackTUN()
 		}
-		err := errors.Join(RemoveTunRouteRule(), RemoveTunForwardAccept(m.cfg.TunDevice))
+		err := errors.Join(m.tunRelay.remove(), RemoveTunRouteRule(), RemoveTunForwardAccept(m.cfg.TunDevice))
 		// Keep ownership until all cleanup succeeds; callers can retry safely.
 		if err != nil {
 			return fmt.Errorf("cleanup TUN resources: %w", err)
 		}
 		m.applied = false
 		m.tunManaged = false
+		m.tunRelay = nil
+		m.tunPendingRelay = false
 		m.tunPendingForward = false
 		m.tunPendingRoutes = nil
 		return nil
@@ -128,7 +134,7 @@ func (m *Manager) applyTUN() error {
 	if m.kind != BackendNftables {
 		return fmt.Errorf("TUN LAN takeover requires nftables/fw4 forward_lan; backend %s is unsupported", m.kind.String())
 	}
-	if m.tunPendingForward || len(m.tunPendingRoutes) != 0 {
+	if m.tunPendingRelay || m.tunPendingForward || len(m.tunPendingRoutes) != 0 {
 		return fmt.Errorf("TUN rollback remains unfinished; retry Cleanup before Apply")
 	}
 	device, err := tunDevice(m.cfg.TunDevice)
@@ -138,24 +144,43 @@ func (m *Manager) applyTUN() error {
 	if err := checkTunRoute(device); err != nil {
 		return err
 	}
+	var relay tunRelay
+	if m.cfg.TunRelayOwner != nil {
+		relay, err = discoverRelay(device, m.cfg.TunRelayOwner)
+		if err != nil {
+			return fmt.Errorf("inspect mixed/system TCP relay: %w", err)
+		}
+	}
 	added, err := ensureTunForwardAccept(device)
 	m.tunPendingForward = added
 	if err == nil {
 		m.tunPendingRoutes, err = ensureTunRouteRules()
+	}
+	if err == nil && m.cfg.TunRelayOwner != nil {
+		err = m.ensureRelay(relay)
 	}
 	if err != nil {
 		return errors.Join(fmt.Errorf("apply TUN supplemental rules: %w", err), m.rollbackTUN())
 	}
 	m.tunPendingForward = false
 	m.tunPendingRoutes = nil
+	m.tunPendingRelay = false
 	m.tunManaged = true
 	m.applied = true
-	log.Warn().Str("device", device).Msg("TUN 补充规则已验证：仅 IPv4/fw4 forward_lan；不包含 IPv6 防绕行、guest/自定义 zone、fw4 reload 持久化或端到端流量保证")
+	log.Warn().Str("device", device).Msg("TUN 补充规则已验证：仅 IPv4/fw4 LAN 转发及所需 TCP 中继；不包含 IPv6 防绕行、guest/自定义 zone、fw4 reload 持久化或端到端流量保证")
 	return nil
 }
 
 func (m *Manager) rollbackTUN() error {
 	var errs []error
+	if m.tunPendingRelay {
+		if err := m.tunRelay.remove(); err != nil {
+			errs = append(errs, err)
+		} else {
+			m.tunRelay = nil
+			m.tunPendingRelay = false
+		}
+	}
 	if err := removeTunRouteRules(m.tunPendingRoutes); err != nil {
 		errs = append(errs, fmt.Errorf("rollback newly added TUN routes: %w", err))
 	} else {

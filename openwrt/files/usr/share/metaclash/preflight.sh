@@ -78,9 +78,19 @@ cf_preflight() {
     }
     logger -t clashforge "Selected core: $bin; $(printf '%s\n' "$version" | head -1)"
     case "$mode" in
-        tproxy|tun)
+        tproxy)
+            if ! ip -N -d -o rule show >/dev/null 2>&1; then
+                # Stock OpenWrt routers ship BusyBox ip without ip-full.
+                # TProxy supports BusyBox ip compatibility mode for its
+                # dedicated fwmark/table rules, while TUN requires ip-full.
+                ip -4 rule show >/dev/null 2>&1 && ip -4 route show table main >/dev/null 2>&1 || {
+                    cf_preflight_error "policy routing requires working ip rule/route support: install ip-full (opkg update && opkg install ip-full)"; return 1;
+                }
+                logger -t clashforge "WARNING: ip-full unavailable; TProxy will use BusyBox ip compatibility mode (install ip-full for protocol ownership and TUN support)"
+            fi ;;
+        tun)
             # BusyBox hides protocol ownership and cannot select rule protocol
-            # on delete. Never fall back to its lossy textual rule/route output.
+            # on delete. TUN protocol-100 rules strictly require ip-full.
             ip -N -d -o rule show >/dev/null 2>&1 || {
                 cf_preflight_error "policy routing requires iproute2 protocol ownership support: install ip-full (opkg update && opkg install ip-full); BusyBox ip is unsupported"; return 1;
             } ;;

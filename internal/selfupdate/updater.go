@@ -357,13 +357,24 @@ func buildUpgradeScript(ipkPath string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -e
 sleep 3
-/etc/init.d/clashforge stop  2>/dev/null || true
-sleep 2
-opkg install --nodeps --force-downgrade %s
+/etc/init.d/clashforge stop 2>/dev/null || true
+_w=0
+while [ "$_w" -lt 5 ] && [ -f /var/run/metaclash/metaclash.pid ] && kill -0 "$(cat /var/run/metaclash/metaclash.pid 2>/dev/null)" 2>/dev/null; do
+  sleep 1
+  _w=$((_w + 1))
+done
+if ! ip -N -d -o rule show >/dev/null 2>&1; then
+  opkg update >/dev/null 2>&1 && opkg install ip-full >/dev/null 2>&1 || true
+fi
+if ip -N -d -o rule show >/dev/null 2>&1 && opkg status ca-bundle 2>/dev/null | grep -qE '^Status: [^ ]+ [^ ]+ installed$' && opkg status ip-full 2>/dev/null | grep -qE '^Status: [^ ]+ [^ ]+ installed$'; then
+  opkg install --force-downgrade %s
+else
+  opkg install --nodeps --force-downgrade %s
+fi
 sleep 1
 /etc/init.d/clashforge start 2>/dev/null || true
 rm -f %s /tmp/clashforge-autoupgrade.sh
-`, ipkPath, ipkPath)
+`, ipkPath, ipkPath, ipkPath)
 }
 
 func defaultSpawnUpgrade(ipkPath string) error {

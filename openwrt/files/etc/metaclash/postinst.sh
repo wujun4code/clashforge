@@ -73,12 +73,14 @@ for pid in $(ls /proc 2>/dev/null | grep '^[0-9]'); do
 done
 rm -f /var/run/metaclash/metaclash.pid
 
-# Warn if iproute2 full (ip rule/route with fwmark+table) is unavailable.
-# ip-full is NOT declared as an opkg Depends because on most OpenWrt x86_64
-# images it is baked into the base firmware and absent from the package index,
-# which caused a spurious "cannot find dependency" warning on every install.
-if ! ip -4 rule show >/dev/null 2>&1; then
-  echo "⚠ ClashForge: iproute2 (ip-full) not available — transparent proxy (tproxy) will not work." >&2
+# Warn if full iproute2 (ip-full) is unavailable. TProxy can still operate in
+# BusyBox ip compatibility mode, while TUN mode strictly requires ip-full.
+if ! ip -N -d -o rule show >/dev/null 2>&1; then
+  if ip -4 rule show >/dev/null 2>&1; then
+    echo "⚠ ClashForge: ip-full not installed — TProxy will use BusyBox ip compatibility mode; install ip-full (opkg update && opkg install ip-full) for protocol ownership and TUN mode." >&2
+  else
+    echo "⚠ ClashForge: iproute2 (ip-full) not available — transparent proxy (tproxy/tun) will not work." >&2
+  fi
 fi
 
 # Seed bundled GeoData to data_dir on fresh install only.

@@ -280,6 +280,24 @@ func (m *CoreManager) Reload(configFile string) error {
 	return nil
 }
 
+// TUNRelayOwner is evaluated after startup, not when constructing the manager.
+// Mixed (including the default) and system use sing-tun's kernel TCP listener.
+func (m *CoreManager) TUNRelayOwner(stack string) func() int {
+	if strings.EqualFold(stack, "gvisor") {
+		return nil
+	}
+	return func() int {
+		if m == nil {
+			return 0
+		}
+		s := m.Status()
+		if !s.Ready {
+			return 0
+		}
+		return s.PID
+	}
+}
+
 func (m *CoreManager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
