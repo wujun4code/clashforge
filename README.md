@@ -528,7 +528,9 @@ To self-host release assets on Cloudflare R2 after forking: [`docs/guides/fork-r
 
 ## License
 
-MIT License. See [LICENSE](./LICENSE).
+ClashForge's own code remains under the [MIT License](./LICENSE). Bundled components and data retain their own terms; see [Third-party notices and mobile distribution checklist](./THIRD_PARTY_NOTICES.md). For use of the project name, logo and “official” label, see [Brand guidelines](./TRADEMARKS.md).
+
+ClashForge 自有代码保持 MIT。移动端随包分发的 Mihomo、GeoData 等不因此改为 MIT；第三方授权与官方品牌使用规则分别见上述两份文件。
 
 ---
 
