@@ -348,10 +348,103 @@ void main() {
 
       await _waitForExternalTunProbeIfRequired(baselineIp);
 
-      // ── Step 5: Disconnect VPN ──────────────────────────────────────
-      _log('Navigating back to Home');
+      // ── Step 4.5: Full-lifecycle Settings checks while VPN is connected ───
+      // Back from About → Settings
       await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
+
+      // 4.5a Native logs & Logs UI
+      _log('Step 4.5a: verifying native log history & Logs screen');
+      final nativeLogs = await VpnManager.readNativeLogs();
+      expect(nativeLogs.trim(), isNotEmpty,
+          reason: 'Running VPN + Mihomo must populate native log history');
+      await _tapSettingsTile(tester, 'Logs');
+      await _waitUntil(
+        tester,
+        () =>
+            find.text('Logs').evaluate().isNotEmpty &&
+            find.text('No logs yet').evaluate().isEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'Logs screen populated',
+      );
+      await tester.tap(find.byIcon(Icons.arrow_back));
+      await tester.pumpAndSettle();
+      _log('[PASS] Step 4.5a Logs screen & native log history verified');
+
+      // 4.5b Runtime Profile live switch (Balanced → Battery Saver → Balanced)
+      _log('Step 4.5b: switching Runtime Profile → Battery Saver (live restart)');
+      await _tapSettingsTile(tester, 'Runtime Profile');
+      await _tapVisibleText(tester, 'Battery Saver');
+      await _waitUntil(
+        tester,
+        () =>
+            find.text('Current: Battery Saver').evaluate().isNotEmpty &&
+            find.text('Runtime profile applied').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 40),
+        label: 'Battery Saver applied',
+      );
+      await _waitForCoreAndProxyReady(baselineIp,
+          label: 'Battery Saver profile');
+      await _waitUntilQuiet(
+        tester,
+        () => find.text('Runtime profile applied').evaluate().isEmpty,
+        timeout: const Duration(seconds: 5),
+      );
+      _log('Step 4.5b: switching Runtime Profile → Balanced (live restart)');
+      await _tapSettingsTile(tester, 'Runtime Profile');
+      await _tapVisibleText(tester, 'Balanced');
+      await _waitUntil(
+        tester,
+        () =>
+            find.text('Current: Balanced').evaluate().isNotEmpty &&
+            find.text('Runtime profile applied').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 40),
+        label: 'Balanced applied',
+      );
+      await _waitForCoreAndProxyReady(baselineIp, label: 'Balanced profile');
+      _log('[PASS] Step 4.5b Runtime Profile live switch verified');
+
+      // 4.5c DNS Interception Mode live switch (Fake-IP → Redir-Host → Fake-IP)
+      _log('Step 4.5c: switching DNS Mode → Redir-Host (live restart)');
+      await _tapSettingsTile(tester, 'DNS Interception Mode');
+      await _tapVisibleText(tester, 'Redir-Host');
+      await _waitUntil(
+        tester,
+        () =>
+            find.text('Current: redir-host').evaluate().isNotEmpty &&
+            find.text('DNS mode updated — VPN restarted').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 40),
+        label: 'Redir-Host applied',
+      );
+      final filesDir = await VpnManager.getFilesDir();
+      final redirCfg = await File('$filesDir/config.yaml').readAsString();
+      expect(redirCfg, contains('enhanced-mode: redir-host'),
+          reason: 'Generated config must switch to redir-host');
+      await _waitForCoreAndProxyReady(baselineIp, label: 'Redir-Host DNS mode');
+      await _waitUntilQuiet(
+        tester,
+        () => find.text('DNS mode updated — VPN restarted').evaluate().isEmpty,
+        timeout: const Duration(seconds: 5),
+      );
+      _log('Step 4.5c: switching DNS Mode → Fake-IP (live restart)');
+      await _tapSettingsTile(tester, 'DNS Interception Mode');
+      await _tapVisibleText(tester, 'Fake-IP');
+      await _waitUntil(
+        tester,
+        () =>
+            find.text('Current: fake-ip').evaluate().isNotEmpty &&
+            find.text('DNS mode updated — VPN restarted').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 40),
+        label: 'Fake-IP applied',
+      );
+      final fakeIpCfg = await File('$filesDir/config.yaml').readAsString();
+      expect(fakeIpCfg, contains('enhanced-mode: fake-ip'),
+          reason: 'Generated config must restore fake-ip');
+      await _waitForCoreAndProxyReady(baselineIp, label: 'Fake-IP DNS mode');
+      _log('[PASS] Step 4.5c DNS Interception Mode live switch verified');
+
+      // ── Step 5: Disconnect VPN ──────────────────────────────────────
+      _log('Navigating back to Home');
       await tester.tap(find.text('Home'));
       await tester.pumpAndSettle();
 
@@ -405,6 +498,66 @@ void main() {
         },
       );
       _log('[PASS] Native rapid cancel/reconnect completed and service is off');
+
+      // ── Step 6: Per-App Routing & Subscription persistence ──────────
+      _log('Step 6: verifying Per-App Routing & subscription persistence');
+      final installedApps = await VpnManager.listInstalledApps();
+      expect(installedApps, isNotEmpty,
+          reason: 'Android listInstalledApps must return installed apps');
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      await _tapSettingsTile(tester, 'App Routing');
+      await _waitUntil(
+        tester,
+        () => find.text('Bypass Selected Apps').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'App Routing sheet',
+      );
+      await tester.tap(find.text('Bypass Selected Apps'));
+      await tester.pump();
+      await _waitUntil(
+        tester,
+        () => find.byType(CheckboxListTile).evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 20),
+        label: 'installed app checkboxes',
+      );
+      await tester.tap(find.byType(CheckboxListTile).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pump();
+      await _waitUntil(
+        tester,
+        () => find.text('1 selected apps bypass VPN').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'bypass routing saved',
+      );
+
+      // Reset App Routing back to All Apps cleanly
+      await _tapSettingsTile(tester, 'App Routing');
+      await _waitUntil(
+        tester,
+        () => find.text('All Apps').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'App Routing sheet reopen',
+      );
+      await tester.tap(find.text('All Apps'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pump();
+      await _waitUntil(
+        tester,
+        () => find.text('All apps use VPN').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 15),
+        label: 'all apps routing restored',
+      );
+      _log('[PASS] Step 6a Per-App Routing save/restore verified');
+
+      await tester.tap(find.text('Subscriptions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Active'), findsWidgets,
+          reason: 'Imported subscription must remain Active after full lifecycle');
+      _log('[PASS] Step 6b Subscription persistence verified');
 
       _log('=== E2E COMPLETE ✓ ===');
       await tester.pump(const Duration(milliseconds: 200));
@@ -571,6 +724,60 @@ Future<void> _assertExpectedProxyRoute() async {
   final data = jsonDecode(resp.body) as Map<String, dynamic>;
   assertExpectedAnyTlsRoute(data, _expectedNode);
   _log('[PASS] PR-01b Selected route reaches $_expectedNode / anytls');
+}
+
+Future<void> _tapSettingsTile(WidgetTester tester, String title) async {
+  final finder = find.text(title);
+  expect(finder, findsOneWidget, reason: 'Settings tile "$title" must exist');
+  final row = find.ancestor(of: finder, matching: find.byType(InkWell)).first;
+  await tester.ensureVisible(row);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tapVisibleText(WidgetTester tester, String text) async {
+  await _waitUntil(
+    tester,
+    () => find.text(text).evaluate().isNotEmpty,
+    timeout: const Duration(seconds: 15),
+    label: 'modal option "$text"',
+  );
+  final finder = find.text(text).last;
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pump();
+}
+
+Future<void> _waitForCoreAndProxyReady(
+  String baselineIp, {
+  required String label,
+}) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 45));
+  Object? lastError;
+  while (DateTime.now().isBefore(deadline)) {
+    try {
+      final verResp = await http
+          .get(Uri.parse('http://127.0.0.1:9090/version'))
+          .timeout(const Duration(seconds: 4));
+      if (verResp.statusCode == 200) {
+        await _assertExpectedProxyRoute();
+        final vpnIp = await _probeIpViaHttpProxy('127.0.0.1', 7890);
+        if (vpnIp.isNotEmpty && vpnIp != baselineIp) {
+          _log('[PASS] $label core & proxy ready ($baselineIp → $vpnIp)');
+          return;
+        }
+        lastError = 'proxy IP empty or unchanged ($vpnIp)';
+      } else {
+        lastError = 'version HTTP ${verResp.statusCode}';
+      }
+    } catch (e) {
+      lastError = e;
+    }
+    await Future<void>.delayed(const Duration(seconds: 3));
+  }
+  fail('[E2E] Timed out waiting for $label core & proxy ready: $lastError');
 }
 
 // Probe a map of named URLs via mihomo HTTP proxy (127.0.0.1:7890).
