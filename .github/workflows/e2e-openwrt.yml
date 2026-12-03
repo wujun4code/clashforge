@@ -111,6 +111,7 @@ jobs:
           python3 tests/e2e/test_subscription_contract.py
           python3 tests/e2e/test_openwrt_proxy_selection.py
           python3 tests/e2e/test_ci_contract.py
+          python3 tests/e2e/vm/test_transparent_https.py
           python3 tests/android/test_emulator_runner.py
           python3 tests/android/test_diagnostics_encryption.py
           mkdir -p dist
@@ -120,6 +121,36 @@ jobs:
             -o dist/clashforge-linux-amd64 \
             ./cmd/clashforge
           echo "Binary: $(ls -lh dist/clashforge-linux-amd64)"
+
+      - name: Build & test guest LAN client (amd64)
+        working-directory: tests/e2e/vm/lanclient
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go test -mod=readonly -count=1 ./...
+          go build -mod=readonly -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/lan-client" .
+
+      - name: Upload guest LAN client
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-lan-client
+          path: ${{ runner.temp }}/lan-client
+          retention-days: 1
+
+      - name: Fetch pinned beta.63 upgrade baseline
+        run: |
+          curl -fsSL --retry 2 --max-time 180 -o "$RUNNER_TEMP/beta63.ipk" \
+            https://github.com/wujun4code/clashforge/releases/download/v0.1.0-beta.63/clashforge_0.1.0-beta.63_x86_64.ipk
+          printf '%s  %s\n' ddc3326b68fef5951560d99cd92cacfc242ced05163c21da864850ad1d338a71 "$RUNNER_TEMP/beta63.ipk" | sha256sum -c -
+
+      - name: Upload pinned beta.63 baseline IPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipk-beta63-x86_64
+          path: ${{ runner.temp }}/beta63.ipk
+          retention-days: 1
 
       - name: Download bundled mihomo
         run: |
@@ -237,6 +268,18 @@ jobs:
           name: ipk-e2e-x86_64
           path: /tmp/e2e-ipk/
 
+      - name: "[Step 1.1] Download pinned beta.63 IPK"
+        uses: actions/download-artifact@v4
+        with:
+          name: ipk-beta63-x86_64
+          path: ${{ runner.temp }}/e2e-beta63
+
+      - name: "[Step 1.2] Download guest LAN client"
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-lan-client
+          path: ${{ runner.temp }}/e2e-lan
+
       # ── Step 2: 基准状态快照（VM 内）──────────────────────────────────────
       - name: "[Step 2] Record baseline state"
         id: snapshot
@@ -303,6 +346,8 @@ jobs:
           # --nodeps skips package dependencies, so install the product's full
           # iproute2 requirement explicitly and fail on repository/install errors.
           _ssh "opkg update && opkg install ip-full && ip -N -d -o rule show >/dev/null"
+          # Test-only local mirror server for pinned beta.63 upgrade regression.
+          _ssh 'command -v uhttpd >/dev/null || opkg install uhttpd'
           # Test-only dependency: TUN DNS probes must query the discovered core
           # port. BusyBox nslookup cannot replace dig's explicit-port query.
           _ssh "opkg install bind-dig && command -v dig >/dev/null && dig -v"
@@ -364,6 +409,17 @@ jobs:
             < tests/e2e/vm/busybox-tproxy-verify.sh
           _ssh "sh /tmp/e2e-busybox-tproxy-verify.sh"
 
+      # ── Step 4.3: 真实 v0.1.0-beta.63 原地升级回归（TUN 守卫 + BusyBox 兼容 + ip-full）──
+      - name: "[Step 4.3] Upgrade regression from pinned v0.1.0-beta.63"
+        run: |
+          _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
+          _ssh 'cat > /tmp/e2e-beta63.ipk' < "$RUNNER_TEMP/e2e-beta63/beta63.ipk"
+          _ssh 'printf "%s  %s\n" ddc3326b68fef5951560d99cd92cacfc242ced05163c21da864850ad1d338a71 /tmp/e2e-beta63.ipk | sha256sum -c -'
+          printf '%s\n' "${{ needs.build.outputs.version }}" | _ssh 'cat > /tmp/e2e-candidate-version'
+          _ssh 'cat > /tmp/e2e-clashforgectl.sh' < scripts/clashforgectl.sh
+          _ssh 'cat > /tmp/e2e-upgrade-beta63.sh' < tests/e2e/vm/upgrade-beta63.sh
+          _ssh 'sh /tmp/e2e-upgrade-beta63.sh'
+
       # ── Step 4.5: Pre-seed GeoData fixtures to router ────────────────────────
       # Download the dat files built in the build job and copy them into the
       # router's data directory so setup/launch finds them pre-existing and
@@ -395,8 +451,17 @@ jobs:
           done
           echo "Pre-seeded ${seeded}/3 geodata files"
 
+      # ── Step 4.6: 挂载独立 LAN 客户端接口（用于真实透明 HTTPS 数据面测试）────
+      - name: "[Step 4.6] Attach independent LAN client fixture"
+        run: |
+          _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
+          _ssh 'cat > /tmp/e2e-lan-client && chmod 700 /tmp/e2e-lan-client' < "$RUNNER_TEMP/e2e-lan/lan-client"
+          _ssh 'cat > /tmp/e2e-lan-link.sh' < tests/e2e/vm/lan-link.sh
+          _ssh 'sh /tmp/e2e-lan-link.sh prepare'
+
       # ── Scenario 1/2: dnsmasq_mode=upstream ──────────────────────────────────
       - name: "[Scenario 1/2] dnsmasq_mode=upstream"
+        id: upstream
         uses: ./.github/actions/e2e-scenario
         with:
           dnsmasq_mode: upstream
@@ -447,13 +512,15 @@ jobs:
           reuse_subscription: 'true'
           scenario_label: 'Scenario 2/2 — dnsmasq_mode=replace'
 
-      # This is a TUN control-plane scenario, not mixed-port/LAN acceptance.
-      - name: "[TUN] IPv4/fw4 startup + strict core DNS (not LAN TCP/UDP)"
+      # Full TUN control-plane + real transparent HTTPS data-plane (router + LAN client + fw4 counters).
+      - name: "[TUN] IPv4/fw4 startup + strict core DNS + transparent HTTPS"
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'command -v dig >/dev/null || { echo "TUN scenario requires bind-dig in the VM image" >&2; exit 1; }; test -c /dev/net/tun || { echo "TUN driver/device missing in VM; test will not manufacture it" >&2; exit 1; }'
           _ssh 'cat > /tmp/e2e-setup-launch-tun.sh' < tests/e2e/vm/setup-launch-tun.sh
           _ssh 'REUSE_SUBSCRIPTION=true sh /tmp/e2e-setup-launch-tun.sh'
+          _ssh 'cat > /tmp/e2e-transparent-https.sh && chmod +x /tmp/e2e-transparent-https.sh' < tests/e2e/vm/transparent-https.sh
+          _ssh "E2E_PROXY_NODE_IP='${{ steps.upstream.outputs.server_ip }}' E2E_EXPECTED_NODE='Tokyo-AnyTLS' sh /tmp/e2e-transparent-https.sh tun"
 
       - name: "[TUN] Stop and verify cleanup"
         if: always() && steps.install.outcome == 'success'
@@ -463,6 +530,11 @@ jobs:
           _ssh 'sh /tmp/e2e-stop-verify.sh'
           _ssh 'cat > /tmp/e2e-verify-tun-cleanup.sh' < tests/e2e/vm/verify-tun-cleanup.sh
           _ssh 'sh /tmp/e2e-verify-tun-cleanup.sh'
+
+      - name: "[TUN] Detach LAN client fixture"
+        if: always() && steps.vm.outputs.verified == 'true'
+        run: |
+          ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 'if test -d /tmp/e2e-lanclient-owned; then sh /tmp/e2e-lan-link.sh cleanup; fi'
 
       - name: "[Step 8.5] clashforgectl E2E"
         run: |

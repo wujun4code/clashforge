@@ -107,14 +107,28 @@ else
     record FAIL SV-04 "ip rule 策略路由已还原" "clashforge 添加的 fwmark 规则已清除" "残留规则: $CF_IP_RULES"
 fi
 
-# ── SV-05: dnsmasq.d 还原 ─────────────────────────────────────────────────────
-DNSMASQ_AFTER=$(ls /etc/dnsmasq.d/ 2>/dev/null | sort | tr '\n' ' ')
-DNSMASQ_BEFORE=$(cat "$SNAPSHOT_DIR/dnsmasq-d.before" 2>/dev/null | sort | tr '\n' ' ')
+# ── SV-05: dnsmasq / UCI 还原 ─────────────────────────────────────────────────
+DNSMASQ_AFTER=$(ls /etc/dnsmasq.d/ 2>/dev/null | sort | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+DNSMASQ_BEFORE=$(cat "$SNAPSHOT_DIR/dnsmasq-d.before" 2>/dev/null | sort | tr '\n' ' ' | sed 's/[[:space:]]*$//')
 
 # 先检查有没有 clashforge 残留文件
 CF_DNSMASQ=$(ls /etc/dnsmasq.d/ 2>/dev/null | grep -iE "clash|metaclash|mihomo" || echo "")
 if [ -n "$CF_DNSMASQ" ]; then
-    record FAIL SV-05 "dnsmasq.d 已还原" "/etc/dnsmasq.d/ 中无 clashforge 相关配置文件" "残留配置: $CF_DNSMASQ"
+    record FAIL SV-05 "dnsmasq 配置已还原" "/etc/dnsmasq.d/ 中无 clashforge 相关配置文件" "残留配置: $CF_DNSMASQ"
+elif command -v uci >/dev/null 2>&1 && [ -f "$SNAPSHOT_DIR/uci-dnsmasq.before" ]; then
+    UCI_AFTER_FILE="/tmp/cf-snapshot/uci-dnsmasq.after"
+    {
+        printf 'port=%s\n' "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
+        printf 'noresolv=%s\n' "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || true)"
+        printf 'server=%s\n' "$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+    } > "$UCI_AFTER_FILE"
+    UCI_BEFORE=$(tr '\n' ' ' < "$SNAPSHOT_DIR/uci-dnsmasq.before")
+    UCI_AFTER=$(tr '\n' ' ' < "$UCI_AFTER_FILE")
+    if [ "$UCI_AFTER" = "$UCI_BEFORE" ]; then
+        record PASS SV-05 "dnsmasq UCI 配置已还原" "UCI dhcp.@dnsmasq[0] 与 Step 2 快照一致" "✓ 已还原: $UCI_AFTER"
+    else
+        record FAIL SV-05 "dnsmasq UCI 配置已还原" "UCI dhcp.@dnsmasq[0] 与 Step 2 快照一致" "快照: $UCI_BEFORE → 当前: $UCI_AFTER"
+    fi
 elif [ "$DNSMASQ_AFTER" = "$DNSMASQ_BEFORE" ]; then
     record PASS SV-05 "dnsmasq.d 已还原" "/etc/dnsmasq.d/ 与 Step 2 快照一致" "✓ 与快照一致: ${DNSMASQ_AFTER:-(空)}"
 else

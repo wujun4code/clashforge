@@ -225,18 +225,45 @@ info "  UI     : ${UI_PORT:-?}     $(_tcp_ok "${UI_PORT:-0}" && echo "✓ 监听
 [ -n "$HTTP_PORT" ]  && echo "$HTTP_PORT"  > "$SNAPSHOT_DIR/http-port"
 
 # ── SL-04b 断言：DNS 解析能 work = mihomo 端口一定在监听 ──────────
-# SL-05~SL-09 已验证 nftables/dnsmasq/DNS 接管，这里用系统 DNS
-# 解析做最终确认。fake-ip 返回 = 整条链路通了。
+# 动态读取当前生效的 fake-ip 网段（上级路由器占用 198.18 时会自动避让到 28.18 等网段）。
+ACTIVE_FAKE_IP_RANGE=$(curl -sf --max-time 5 "http://127.0.0.1:7777/api/discovery/dns-topology" 2>/dev/null \
+    | jsonfilter -e '@.data.dns.fake_ip_range' 2>/dev/null || true)
+[ -n "$ACTIVE_FAKE_IP_RANGE" ] || ACTIVE_FAKE_IP_RANGE="198.18.0.0/15"
+info "  当前生效 fake-ip 网段: $ACTIVE_FAKE_IP_RANGE"
+
+ip_in_cidr() {
+    awk -v ip="$1" -v cidr="$2" '
+        function ip2num(s,   a,n,i,r) {
+            n = split(s, a, ".")
+            if (n != 4) return -1
+            r = 0
+            for (i = 1; i <= 4; i++) {
+                if (a[i] !~ /^[0-9]+$/ || a[i] < 0 || a[i] > 255) return -1
+                r = r * 256 + a[i]
+            }
+            return r
+        }
+        BEGIN {
+            if (split(cidr, p, "/") != 2 || p[2] !~ /^[0-9]+$/ || p[2] < 1 || p[2] > 32) exit 1
+            a = ip2num(ip); b = ip2num(p[1])
+            if (a < 0 || b < 0) exit 1
+            step = 1
+            for (i = p[2]; i < 32; i++) step *= 2
+            exit (int(a / step) == int(b / step)) ? 0 : 1
+        }
+    '
+}
+
 dns_verify=0
 DNS_CHECK=$(nslookup google.com 2>/dev/null \
     | grep "Address:" | grep -vE "#53|127\\.0\\.|::1" | head -1 | awk '{print $NF}' || echo "")
 if echo "$DNS_CHECK" | grep -qE '^[0-9]'; then
     info "  系统 DNS 解析: google.com → $DNS_CHECK"
-    if echo "$DNS_CHECK" | grep -qE '^198\.(1[89])\.'; then
-        info "  ✓ fake-ip 段 — DNS 接管 & mihomo 端口正常"
+    if ip_in_cidr "$DNS_CHECK" "$ACTIVE_FAKE_IP_RANGE"; then
+        info "  ✓ fake-ip 段 ($ACTIVE_FAKE_IP_RANGE) — DNS 接管 & mihomo 端口正常"
         dns_verify=1
     else
-        info "  ⚠ 非 fake-ip 段，但 DNS 可解析"
+        info "  ⚠ 不在 fake-ip 段 ($ACTIVE_FAKE_IP_RANGE)，但 DNS 可解析"
         dns_verify=1
     fi
 else
@@ -298,17 +325,33 @@ if [ "$DNSMASQ_MODE" = "replace" ]; then
             "UCI port=${UCI_PORT:-未知} | $(echo "$UCI_SHOW" | tr '\n' ';')"
     fi
 else
-    # upstream mode: a clashforge config file should appear in /etc/dnsmasq.d/.
-    DNSMASQ_AFTER=$(ls /etc/dnsmasq.d/ 2>/dev/null | tr '\n' ' ')
-    DNSMASQ_BEFORE=$(cat "$SNAPSHOT_DIR/dnsmasq-d.before" 2>/dev/null | tr '\n' ' ')
-    CF_DNS_FILE=$(ls /etc/dnsmasq.d/ 2>/dev/null | grep -iE "clash|metaclash|mihomo" | head -1 || echo "")
-
-    if [ -n "$CF_DNS_FILE" ]; then
-        record PASS SL-08 "dnsmasq upstream 配置已写入" "/etc/dnsmasq.d/ 中有 clashforge 相关配置文件" "文件: $CF_DNS_FILE"
-    elif [ "$DNSMASQ_AFTER" != "$DNSMASQ_BEFORE" ]; then
-        record PASS SL-08 "dnsmasq upstream 配置已写入" "dnsmasq.d 配置发生变化" "dnsmasq.d 变化: $DNSMASQ_BEFORE → $DNSMASQ_AFTER"
+    # upstream mode: on OpenWrt ClashForge configures UCI dhcp.@dnsmasq[0]
+    # (server=127.0.0.1#<DNS_PORT>, noresolv=1); on non-UCI systems it writes /etc/dnsmasq.d/.
+    if command -v uci >/dev/null 2>&1; then
+        UCI_SERVER=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || echo "")
+        UCI_NORESOLV=$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null | tr -d '[:space:]' || echo "")
+        EXPECT_SERVER="127.0.0.1#${DNS_PORT:-17874}"
+        if printf '%s\n' "$UCI_SERVER" | grep -Fq "$EXPECT_SERVER" && [ "$UCI_NORESOLV" = "1" ]; then
+            record PASS SL-08 "dnsmasq upstream 配置已写入" \
+                "UCI server 含 $EXPECT_SERVER 且 noresolv=1" \
+                "UCI server=$UCI_SERVER, noresolv=$UCI_NORESOLV ✓"
+        else
+            record FAIL SL-08 "dnsmasq upstream 配置已写入" \
+                "UCI server 含 $EXPECT_SERVER 且 noresolv=1" \
+                "UCI server=${UCI_SERVER:-(空)}, noresolv=${UCI_NORESOLV:-(空)}"
+        fi
     else
-        record WARN SL-08 "dnsmasq upstream 配置已写入" "/etc/dnsmasq.d/ 变化或有 clashforge 配置文件" "dnsmasq.d 未变化（DNS 可能用其他方式接管）"
+        DNSMASQ_AFTER=$(ls /etc/dnsmasq.d/ 2>/dev/null | tr '\n' ' ')
+        DNSMASQ_BEFORE=$(cat "$SNAPSHOT_DIR/dnsmasq-d.before" 2>/dev/null | tr '\n' ' ')
+        CF_DNS_FILE=$(ls /etc/dnsmasq.d/ 2>/dev/null | grep -iE "clash|metaclash|mihomo" | head -1 || echo "")
+
+        if [ -n "$CF_DNS_FILE" ]; then
+            record PASS SL-08 "dnsmasq upstream 配置已写入" "/etc/dnsmasq.d/ 中有 clashforge 相关配置文件" "文件: $CF_DNS_FILE"
+        elif [ "$DNSMASQ_AFTER" != "$DNSMASQ_BEFORE" ]; then
+            record PASS SL-08 "dnsmasq upstream 配置已写入" "dnsmasq.d 配置发生变化" "dnsmasq.d 变化: $DNSMASQ_BEFORE → $DNSMASQ_AFTER"
+        else
+            record FAIL SL-08 "dnsmasq upstream 配置已写入" "/etc/dnsmasq.d/ 变化或有 clashforge 配置文件" "dnsmasq.d 未变化"
+        fi
     fi
 fi
 
@@ -328,14 +371,14 @@ if [ -z "$DNS_RESULT" ]; then
     DNS_RESULT=$(nslookup google.com 2>/dev/null \
         | grep "Address:" | grep -vE "#53|^127\\.|:53" | head -1 | awk '{print $NF}' || echo "")
 fi
-info "DNS 解析 google.com → ${DNS_RESULT:-无结果}（通过 mihomo DNS :${DNS_PORT:-?}）"
+info "DNS 解析 google.com → ${DNS_RESULT:-无结果}（通过 mihomo DNS :${DNS_PORT:-?}，预期段 $ACTIVE_FAKE_IP_RANGE）"
 
-if echo "$DNS_RESULT" | grep -qE "^198\.18\.|^198\.19\."; then
-    record PASS SL-09 "DNS 解析返回 fake-ip" "nslookup google.com → 198.18.x.x 或 198.19.x.x" "fake-ip: $DNS_RESULT ✓"
+if [ -n "$DNS_RESULT" ] && ip_in_cidr "$DNS_RESULT" "$ACTIVE_FAKE_IP_RANGE"; then
+    record PASS SL-09 "DNS 解析返回 fake-ip" "google.com → 命中当前 fake-ip 段 ($ACTIVE_FAKE_IP_RANGE)" "fake-ip: $DNS_RESULT ✓"
 elif [ -n "$DNS_RESULT" ]; then
-    record WARN SL-09 "DNS 解析返回 fake-ip" "nslookup google.com → 198.18.x.x 或 198.19.x.x" "解析到: $DNS_RESULT（非 fake-ip 段，DNS 接管状态不确定）"
+    record FAIL SL-09 "DNS 解析返回 fake-ip" "google.com → 命中当前 fake-ip 段 ($ACTIVE_FAKE_IP_RANGE)" "解析到: $DNS_RESULT（不在 $ACTIVE_FAKE_IP_RANGE 内）"
 else
-    record WARN SL-09 "DNS 解析返回 fake-ip" "nslookup google.com → 198.18.x.x 或 198.19.x.x" "DNS 解析无结果"
+    record FAIL SL-09 "DNS 解析返回 fake-ip" "google.com → 命中当前 fake-ip 段 ($ACTIVE_FAKE_IP_RANGE)" "DNS 解析无结果"
 fi
 
 # ── 提取代理认证信息（供 host 端 browser-probe.mjs 使用）───────────────────────
