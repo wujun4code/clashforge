@@ -456,7 +456,7 @@ jobs:
           _ssh 'REUSE_SUBSCRIPTION=true sh /tmp/e2e-setup-launch-tun.sh'
 
       - name: "[TUN] Stop and verify cleanup"
-        if: always() && steps.vm.outputs.verified == 'true'
+        if: always() && steps.install.outcome == 'success'
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'cat > /tmp/e2e-stop-verify.sh' < tests/e2e/vm/stop-verify.sh

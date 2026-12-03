@@ -15,7 +15,13 @@ root=https://archive.openwrt.org/releases/23.05.5
 printf '%s\n' "src/gz openwrt_core $root/targets/x86/64/packages" >"$w/feeds"
 for feed in base luci packages routing telephony; do printf '%s\n' "src/gz openwrt_$feed $root/packages/x86_64/$feed" >>"$w/feeds"; done
 cp "$w/feeds" /etc/opkg/distfeeds.conf
-rc=0; opkg update >"$w/log" 2>&1 || rc=$?
-sigs=$(grep -c '^Signature check passed\.$' "$w/log" || :)
-[ "$rc:$sigs" = 0:6 ] || fail "opkg status=$rc signatures=$sigs/6"
+rc=1; sigs=0
+for attempt in 1 2 3; do
+    rc=0; opkg update >"$w/log" 2>&1 || rc=$?
+    sigs=$(grep -c '^Signature check passed\.$' "$w/log" || :)
+    [ "$rc:$sigs" = 0:6 ] && break
+    echo "opkg update attempt $attempt/3 failed (status=$rc signatures=$sigs/6); retrying..." >&2
+    sleep 3
+done
+[ "$rc:$sigs" = 0:6 ] || { tail -20 "$w/log" >&2; fail "opkg status=$rc signatures=$sigs/6"; }
 echo 'PASS all six official archived feeds authenticated by guest opkg'
