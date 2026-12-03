@@ -20,12 +20,13 @@ export PATH="$PATH:$(go env GOPATH)/bin"
 mkdir -p "$OUT_DIR"
 rm -rf "$OUT"
 
-echo "==> gomobile bind (ios/arm64, min iOS 15.0)"
+IOS_TARGETS="${IOS_TARGETS:-ios}"
+echo "==> gomobile bind (${IOS_TARGETS}, min iOS 15.0)"
 cd "$BRIDGE_DIR"
 # with_gvisor matches the Android core build; the iOS config defaults to
 # stack: system but keeps gvisor available as a one-line config fallback.
 gomobile bind \
-  -target ios \
+  -target "$IOS_TARGETS" \
   -iosversion 15.0 \
   -tags with_gvisor \
   -trimpath \
