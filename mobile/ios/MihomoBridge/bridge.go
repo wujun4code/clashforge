@@ -24,7 +24,9 @@ import (
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/hub/route"
+	"github.com/metacubex/mihomo/listener"
 	mihomolog "github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 // LogCallback receives mihomo core log lines in Swift.
@@ -115,9 +117,15 @@ func Stop() {
 		return
 	}
 	executor.Shutdown()
-	// executor.Shutdown() closes proxy/TUN listeners but leaves the RESTful
-	// controller HTTP server running; clear it explicitly so Stop() releases
-	// 127.0.0.1:9090 cleanly before a quick reconnect.
+	// executor.Shutdown() only calls listener.Cleanup() (which closes TUN),
+	// leaving proxy ports (mixed/http/socks/redir/tproxy) and the RESTful
+	// controller HTTP server bound. Clear them explicitly so Stop() releases
+	// every socket cleanly before a quick reconnect.
+	listener.ReCreateHTTP(0, tunnel.Tunnel)
+	listener.ReCreateSocks(0, tunnel.Tunnel)
+	listener.ReCreateMixed(0, tunnel.Tunnel)
+	listener.ReCreateRedir(0, tunnel.Tunnel)
+	listener.ReCreateTProxy(0, tunnel.Tunnel)
 	route.ReCreateServer(&route.Config{})
 	if stopCh != nil {
 		close(stopCh)

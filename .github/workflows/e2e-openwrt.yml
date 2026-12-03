@@ -153,6 +153,8 @@ jobs:
           retention-days: 1
 
       - name: Download bundled mihomo
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 .github/scripts/download-mihomo.py mihomo-linux-amd64-compatible /tmp/mihomo
           echo 'MIHOMO_VER=v1.19.32' >> "$GITHUB_ENV"

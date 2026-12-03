@@ -521,6 +521,7 @@ void main() {
       final installedApps = await VpnManager.listInstalledApps();
       expect(installedApps, isNotEmpty,
           reason: 'Android listInstalledApps must return installed apps');
+      _milestone('step6a_list_apps_ok');
 
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
@@ -545,10 +546,14 @@ void main() {
       await tester.pump();
       await _waitUntil(
         tester,
-        () => find.text('1 selected apps bypass VPN').evaluate().isNotEmpty,
+        () =>
+            find.byType(AppRoutingSheet).evaluate().isEmpty &&
+            find.text('1 selected apps bypass VPN').evaluate().isNotEmpty,
         timeout: const Duration(seconds: 15),
         label: 'bypass routing saved',
       );
+      await tester.pumpAndSettle();
+      _milestone('step6a_bypass_saved');
 
       // Reset App Routing back to All Apps cleanly
       await _tapSettingsTile(tester, 'App Routing');
@@ -564,10 +569,13 @@ void main() {
       await tester.pump();
       await _waitUntil(
         tester,
-        () => find.text('All apps use VPN').evaluate().isNotEmpty,
+        () =>
+            find.byType(AppRoutingSheet).evaluate().isEmpty &&
+            find.text('All apps use VPN').evaluate().isNotEmpty,
         timeout: const Duration(seconds: 15),
         label: 'all apps routing restored',
       );
+      await tester.pumpAndSettle();
       _log('[PASS] Step 6a Per-App Routing save/restore verified');
       _milestone('step6a_app_routing_ok');
 

@@ -8,6 +8,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -23,7 +24,11 @@ ASSETS = ("mihomo-linux-amd64-compatible", "mihomo-linux-arm64")
 def download(asset, output, opener=urllib.request.urlopen):
     if asset not in ASSETS:
         raise ValueError(f"unsupported asset: {asset}")
-    request = urllib.request.Request(API, headers={"Accept": "application/vnd.github+json", "User-Agent": "ClashForge-release"})
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "ClashForge-release"}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(API, headers=headers)
     with opener(request, timeout=60) as response:
         metadata = json.load(response)
     if metadata.get("tag_name") != VERSION:
