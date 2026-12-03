@@ -224,58 +224,10 @@ jobs:
       - name: Checkout (test scripts only)
         uses: actions/checkout@v4
 
-      # ── Step 0: OpenWrt VM 存活检测 + 按需冷启动 ──────────────────────────
+      # ── Step 0: 启动一次性 OpenWrt VM 覆盖层（不锁写基础镜像）────────────────
       - name: "[Step 0] Ensure OpenWrt VM is running"
-        run: |
-          VM_DISK="/home/jun/vms/openwrt/openwrt-new.qcow2"
-          VM_PID_FILE="/tmp/openwrt-vm.pid"
-          CONSOLE_LOG="/home/jun/vms/openwrt/console.log"
-          SSH_OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=5 -p 2222"
-
-          vm_alive() {
-            ssh $SSH_OPTS root@127.0.0.1 "echo ok" >/dev/null 2>&1
-          }
-
-          if vm_alive; then
-            echo "✅ OpenWrt VM 已就绪，继续测试"
-            exit 0
-          fi
-
-          echo "⚠️  VM 未响应，尝试冷启动..."
-
-          # 清理可能残留的旧进程
-          if [ -f "$VM_PID_FILE" ]; then
-            OLD_PID=$(cat "$VM_PID_FILE")
-            kill "$OLD_PID" 2>/dev/null || true
-            rm -f "$VM_PID_FILE"
-          fi
-
-          # 冷启动 VM
-          qemu-system-x86_64 \
-            -name openwrt \
-            -machine type=q35,accel=kvm \
-            -cpu host -smp 2 -m 512M \
-            -drive file="$VM_DISK",if=virtio,format=qcow2 \
-            -netdev user,id=net0,hostfwd=tcp::2222-:22 \
-            -device virtio-net-pci,netdev=net0 \
-            -serial file:"$CONSOLE_LOG" \
-            -display none -daemonize -pidfile "$VM_PID_FILE"
-
-          echo "VM 已启动（PID=$(cat $VM_PID_FILE)），等待 SSH 就绪..."
-
-          # 最多等待 120 秒
-          DEADLINE=$(($(date +%s) + 120))
-          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-            if vm_alive; then
-              echo "✅ VM SSH 已就绪"
-              exit 0
-            fi
-            sleep 5
-          done
-
-          echo "❌ VM 120 秒内未就绪，打印控制台日志："
-          tail -50 "$CONSOLE_LOG" 2>/dev/null || echo "(无日志)"
-          exit 1
+        id: vm
+        run: bash tests/e2e/vm/runner-overlay.sh start
 
       # ── Step 1: 下载 IPK artifact ──────────────────────────────────────────
       - name: "[Step 1] Download IPK artifact"
@@ -331,8 +283,9 @@ jobs:
           _ssh "[ -f /etc/metaclash/clashforge_ed25519 ] && [ ! -s /etc/metaclash/clashforge_ed25519 ] && rm -f /etc/metaclash/clashforge_ed25519 || true"
           sleep 1
 
-          # 更新 opkg 包列表，使 ca-bundle 等依赖进入 hash
+          # 更新 opkg 包列表（先刷新已归档的 23.05.5 官方源），使 ca-bundle 等依赖进入 hash
           # 不运行此步骤时 --nodeps 仍会因 pkg_hash_check_unresolved 失败而报"架构不兼容"
+          _ssh "sh -s" < tests/e2e/vm/refresh-feeds.sh
           _ssh "opkg update 2>&1 | tail -3"
 
           # 传输 IPK（OpenWrt 无 sftp-server，用 ssh + cat）
@@ -402,6 +355,14 @@ jobs:
             < tests/e2e/vm/install-verify.sh
 
           _ssh "sh /tmp/e2e-install-verify.sh"
+
+      # ── Step 4.2: BusyBox ip TProxy 兼容与旧版策略路由清理验证 ────────────────
+      - name: "[Step 4.2] Verify BusyBox ip TProxy & legacy policy route cleanup"
+        run: |
+          _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
+          _ssh "cat > /tmp/e2e-busybox-tproxy-verify.sh && chmod +x /tmp/e2e-busybox-tproxy-verify.sh" \
+            < tests/e2e/vm/busybox-tproxy-verify.sh
+          _ssh "sh /tmp/e2e-busybox-tproxy-verify.sh"
 
       # ── Step 4.5: Pre-seed GeoData fixtures to router ────────────────────────
       # Download the dat files built in the build job and copy them into the
@@ -495,7 +456,7 @@ jobs:
           _ssh 'REUSE_SUBSCRIPTION=true sh /tmp/e2e-setup-launch-tun.sh'
 
       - name: "[TUN] Stop and verify cleanup"
-        if: always()
+        if: always() && steps.install.outcome == 'success'
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
           _ssh 'cat > /tmp/e2e-stop-verify.sh' < tests/e2e/vm/stop-verify.sh
@@ -514,7 +475,7 @@ jobs:
 
       # ── Step 9: 紧急清理 ──────────────────────────────────────────────────
       - name: "[Step 9] Emergency cleanup"
-        if: always()
+        if: always() && steps.vm.outputs.verified == 'true'
         run: |
           _ssh() { ssh -o StrictHostKeyChecking=no -p 2222 root@127.0.0.1 "$@"; }
 
@@ -545,4 +506,8 @@ jobs:
           [ "$FINAL_IP" = "$BASELINE" ] \
             && echo "| 网络状态 | ✅ 已还原 |"   >> "$GITHUB_STEP_SUMMARY" \
             || echo "| 网络状态 | ⚠️ IP 未还原（$FINAL_IP_MASKED ≠ $BASELINE_MASKED）|" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispose owned QEMU overlay
+        if: always()
+        run: bash tests/e2e/vm/runner-overlay.sh stop
 
