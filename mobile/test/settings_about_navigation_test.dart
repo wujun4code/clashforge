@@ -61,6 +61,13 @@ void main() {
     expect(systemInfoCalls, greaterThan(beforeCalls),
         reason: 'The actual About route must request its diagnostics');
     expect(find.text('Nodes loaded'), findsOneWidget);
+    final licenses = find.widgetWithText(TextButton, 'Licenses');
+    await tester.ensureVisible(licenses);
+    await tester.pumpAndSettle();
+    expect(licenses.hitTestable(), findsOneWidget);
+    await tester.tap(licenses);
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });

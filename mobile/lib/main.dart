@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -32,6 +33,12 @@ Future<void> _launchUrl(String url) async {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const ['ClashForge'],
+        await rootBundle.loadString('assets/licenses/ClashForge-MIT.txt'));
+    yield LicenseEntryWithLineBreaks(const ['Mihomo'],
+        await rootBundle.loadString('assets/licenses/Mihomo-LICENSE.txt'));
+  });
   // Cap Flutter's decoded-image cache at 20 MB (default: 100 MB).
   PaintingBinding.instance.imageCache.maximumSizeBytes = 20 << 20;
   runApp(const ClashForgeApp());
@@ -6547,6 +6554,10 @@ class _AboutTabState extends State<_AboutTab> {
               row(l10n.rowVersion, '$appVersion ($buildNum)'),
               row(l10n.rowNodesLoaded, '${widget.nodeCount}'),
               row(l10n.rowDeviceAbi, abi),
+              TextButton(
+                onPressed: () => showLicensePage(context: context, applicationName: 'ClashForge'),
+                child: Text(MaterialLocalizations.of(context).licensesPageTitle),
+              ),
             ]),
             const SizedBox(height: 14),
             section(l10n.sectionUpdate, [
