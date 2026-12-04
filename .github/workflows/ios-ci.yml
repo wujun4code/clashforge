@@ -129,3 +129,130 @@ jobs:
           name: ios-runner-unsigned
           path: mobile/build/ios/iphoneos/Runner.app
           retention-days: 7
+
+  # ── Job 3: Full-lifecycle iOS E2E (MihomoBridge + booted iOS Simulator) ───
+  e2e-ios-simulator:
+    name: iOS E2E — MihomoBridge & Simulator
+    needs: [changes, bridge-tests]
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Skip — no mobile changes
+        if: needs.changes.outputs.mobile != 'true'
+        run: echo "No mobile changes — skipping iOS Simulator E2E"
+
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.mobile == 'true'
+
+      - uses: actions/setup-go@v5
+        if: needs.changes.outputs.mobile == 'true'
+        with:
+          go-version-file: mobile/ios/MihomoBridge/go.mod
+          cache-dependency-path: mobile/ios/MihomoBridge/go.sum
+
+      - name: Configure Flutter SDK download transport
+        if: needs.changes.outputs.mobile == 'true'
+        run: sh .github/scripts/configure-flutter-curl.sh
+
+      - uses: subosito/flutter-action@v2
+        if: needs.changes.outputs.mobile == 'true'
+        env:
+          CURL_HOME: ${{ env.FLUTTER_CURL_HOME }}
+        with:
+          flutter-version: '3.41.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Download geodata assets
+        if: needs.changes.outputs.mobile == 'true'
+        working-directory: mobile
+        run: |
+          mkdir -p assets/geodata
+          curl -fSL -o assets/geodata/country.mmdb \
+            https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb
+          curl -fSL -o assets/geodata/geosite.dat \
+            https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
+          ls -lh assets/geodata/
+
+      - name: Run MihomoBridge real subscription full-lifecycle E2E
+        if: needs.changes.outputs.mobile == 'true'
+        working-directory: mobile/ios/MihomoBridge
+        env:
+          E2E_IOS_SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
+          E2E_IOS_GEODATA_DIR: ${{ github.workspace }}/mobile/assets/geodata
+        run: |
+          go test -v -count=1 -timeout 5m -run '^TestMihomoBridgeFullLifecycleE2E$' .
+
+      - name: Build Mihomobridge.xcframework (ios + iossimulator)
+        if: needs.changes.outputs.mobile == 'true'
+        env:
+          IOS_TARGETS: ios,iossimulator
+        run: |
+          bash mobile/scripts/build-mihomo-ios.sh
+          ls -la mobile/ios/Frameworks/Mihomobridge.xcframework
+          find mobile/ios/Frameworks/Mihomobridge.xcframework -maxdepth 1 -type d -name '*simulator*' | grep -q . || {
+            echo "::error::iossimulator slice missing from Mihomobridge.xcframework"
+            exit 1
+          }
+
+      - name: Boot iOS Simulator
+        if: needs.changes.outputs.mobile == 'true'
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(dev["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Booting iOS Simulator: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+
+      - name: Build iOS Simulator app (Runner + PacketTunnel.appex)
+        if: needs.changes.outputs.mobile == 'true'
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build ios --debug --simulator --no-codesign
+          test -d build/ios/iphonesimulator/Runner.app/PlugIns/PacketTunnel.appex || {
+            echo "::error::PacketTunnel.appex missing from Simulator Runner.app/PlugIns"
+            exit 1
+          }
+
+      - name: Run native Xcode RunnerTests on iOS Simulator
+        if: needs.changes.outputs.mobile == 'true'
+        run: |
+          xcodebuild test \
+            -workspace mobile/ios/Runner.xcworkspace \
+            -scheme Runner \
+            -destination "id=${SIM_UDID}" \
+            -only-testing:RunnerTests \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run Flutter Full-Lifecycle Integration Test on iOS Simulator
+        if: needs.changes.outputs.mobile == 'true'
+        working-directory: mobile
+        env:
+          SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
+        run: |
+          # xcodebuild test shuts down the Simulator when RunnerTests completes;
+          # ensure it is booted and visible to `flutter devices` before running.
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          flutter devices
+          flutter test integration_test/ios_simulator_e2e_test.dart \
+            -d "$SIM_UDID" \
+            "--dart-define=SUBSCRIPTION_URL=${SUBSCRIPTION_URL}" \
+            --reporter=expanded \
+            --timeout=360s
+
+      - name: Shutdown iOS Simulator
+        if: always() && env.SIM_UDID != ''
+        run: xcrun simctl shutdown "$SIM_UDID" || true

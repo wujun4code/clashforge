@@ -59,10 +59,20 @@ ip rule list > "$SNAPSHOT_DIR/ip-rule.before" 2>/dev/null || echo "" > "$SNAPSHO
 IP_RULE_COUNT=$(wc -l < "$SNAPSHOT_DIR/ip-rule.before")
 record PASS SN-02 "ip rule 策略路由快照" "已记录 $IP_RULE_COUNT 条规则"
 
-# SN-03 dnsmasq.d 快照
+# SN-03 dnsmasq.d 与 OpenWrt UCI 快照
 ls /etc/dnsmasq.d/ > "$SNAPSHOT_DIR/dnsmasq-d.before" 2>/dev/null || echo "" > "$SNAPSHOT_DIR/dnsmasq-d.before"
 DNSMASQ_FILES=$(cat "$SNAPSHOT_DIR/dnsmasq-d.before" | tr '\n' ' ')
 record PASS SN-03 "dnsmasq.d 配置快照" "已记录: ${DNSMASQ_FILES:-(空)}"
+
+if command -v uci >/dev/null 2>&1; then
+    {
+        printf 'port=%s\n' "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
+        printf 'noresolv=%s\n' "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || true)"
+        printf 'server=%s\n' "$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+    } > "$SNAPSHOT_DIR/uci-dnsmasq.before"
+    UCI_SNAP=$(tr '\n' ' ' < "$SNAPSHOT_DIR/uci-dnsmasq.before")
+    record PASS SN-03b "UCI dnsmasq 配置快照" "已记录: $UCI_SNAP"
+fi
 
 # SN-04 resolv.conf 快照
 cp /etc/resolv.conf "$SNAPSHOT_DIR/resolv.before" 2>/dev/null || echo "" > "$SNAPSHOT_DIR/resolv.before"
