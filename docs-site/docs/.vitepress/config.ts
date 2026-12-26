@@ -44,6 +44,7 @@ export default defineConfig({
           { text: "产品定位", link: "/guide/why" },
           { text: "功能模块", link: "/guide/features" },
           { text: "快速开始", link: "/guide/quick-start" },
+          { text: "Hyper-V 虚拟路由器", link: "/hyperv/" },
           { text: "安装", link: "/guide/install" },
           { text: "排障", link: "/guide/troubleshooting" },
           { text: "FAQ", link: "/guide/faq" },
@@ -61,6 +62,7 @@ export default defineConfig({
           {
             text: "安装与首次配置",
             items: [
+              { text: "Hyper-V 虚拟路由器定制器", link: "/hyperv/" },
               { text: "安装到路由器", link: "/guide/install" },
               { text: "导入来源与配置", link: "/guide/config" },
               { text: "启动接管与设备生效", link: "/guide/run" },
@@ -104,6 +106,7 @@ export default defineConfig({
           { text: "Overview", link: "/en/" },
           { text: "Features", link: "/en/guide/features" },
           { text: "Quick Start", link: "/en/guide/quick-start" },
+          { text: "Hyper-V Router", link: "/hyperv/" },
           { text: "Install", link: "/en/guide/install" },
           { text: "Operations", link: "/en/guide/operations" },
           { text: "FAQ", link: "/en/guide/faq" },

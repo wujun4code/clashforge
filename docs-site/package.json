@@ -6,7 +6,8 @@
   "scripts": {
     "docs:dev": "vitepress dev docs --host 0.0.0.0",
     "docs:build": "vitepress build docs",
-    "docs:preview": "vitepress preview docs --host 0.0.0.0"
+    "docs:preview": "vitepress preview docs --host 0.0.0.0",
+    "test": "node --experimental-strip-types --test tests/hyperv-generator.test.mjs"
   },
   "devDependencies": {
     "vitepress": "^1.6.3"

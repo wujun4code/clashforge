@@ -1,0 +1,26 @@
+#!/bin/sh
+# First-boot initialization for the ClashForge Hyper-V virtual router image.
+# Runs once via /etc/init.d/boot before S99clashforge starts.
+
+set -e
+
+if [ -f /usr/share/metaclash/firewall-clashforge ] && [ -f /etc/config/firewall ]; then
+    if ! grep -q "Allow-ClashForge-WebUI" /etc/config/firewall 2>/dev/null; then
+        printf '\n' >> /etc/config/firewall
+        cat /usr/share/metaclash/firewall-clashforge >> /etc/config/firewall
+        uci commit firewall || true
+    fi
+fi
+
+mkdir -p /etc/metaclash /var/run/metaclash
+for f in country.mmdb GeoIP.dat GeoSite.dat; do
+    if [ ! -f "/etc/metaclash/$f" ] && [ -f "/usr/share/metaclash/$f" ]; then
+        cp "/usr/share/metaclash/$f" "/etc/metaclash/$f"
+    fi
+done
+
+if [ -x /etc/init.d/clashforge ]; then
+    /etc/init.d/clashforge enable || true
+fi
+
+exit 0
