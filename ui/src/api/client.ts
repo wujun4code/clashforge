@@ -341,7 +341,103 @@ export interface NetworkClient {
   ips?: string[]
   interface?: string
   source?: string
+  vm_vendor?: string
 }
+
+// ---- Cage Mode (AI Agent VM strict isolation) ----
+export type CageGateState = 'closed' | 'checking' | 'open'
+
+export interface CageDevice {
+  id: string
+  name: string
+  hostname?: string
+  mac: string
+  ip: string
+  locked_proxy: string
+  enabled: boolean
+  static_dhcp_locked?: boolean
+  gate_state?: CageGateState
+  listener_port?: number
+  exit_ip?: string
+  exit_country?: string
+  last_check_at?: string
+  last_check_error?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CageGateCheckItem {
+  name: string
+  label: string
+  ok: boolean
+  detail?: string
+  error?: string
+}
+
+export interface CageGateDeviceStatus {
+  device_id: string
+  name: string
+  ip: string
+  mac?: string
+  locked_proxy: string
+  enabled: boolean
+  state: CageGateState
+  checks?: CageGateCheckItem[]
+  exit_ip?: string
+  exit_country?: string
+  checked_at?: string
+  lease_expires_at?: string
+  last_error?: string
+}
+
+export interface CageDNSGateStats {
+  running: boolean
+  listen_addr: string
+  queries_total: number
+  aaaa_blocked: number
+  doh_forwarded: number
+  doh_errors: number
+  refused_requests: number
+}
+
+export interface CageDevicesResponse {
+  devices: CageDevice[]
+  statuses: CageGateDeviceStatus[]
+  dns_gate: CageDNSGateStats
+  firewall_applied: boolean
+  cage_dns_port: number
+}
+
+export interface CageSaveResponse {
+  updated: boolean
+  devices: CageDevice[]
+  dhcp_applied?: boolean
+  dhcp_warning?: string
+  firewall_applied?: boolean
+  firewall_warning?: string
+  dns_gate_running?: boolean
+  dns_gate_listen?: string
+  dns_gate_warning?: string
+  config_generated?: boolean
+  core_reloaded?: boolean
+  preview_rules?: string[]
+  warning?: string
+}
+
+export interface CageCheckResponse {
+  statuses: CageGateDeviceStatus[]
+  devices: CageDevice[]
+  dns_gate: CageDNSGateStats
+  firewall_applied: boolean
+}
+
+export const getCageDevices = () => request<CageDevicesResponse>('GET', '/cage/devices')
+export const updateCageDevices = (devices: CageDevice[]) =>
+  request<CageSaveResponse>('PUT', '/cage/devices', { devices })
+export const triggerCageCheck = (deviceId?: string) =>
+  request<CageCheckResponse>('POST', '/cage/check', deviceId ? { device_id: deviceId } : {})
+export const previewCageRules = (devices: CageDevice[]) =>
+  request<{ devices: CageDevice[]; rules: string[] }>('POST', '/cage/preview-rules', { devices })
 
 export const getStatus        = () => request<StatusData>('GET', '/status')
 export const getOverview      = () => request<OverviewData>('GET', '/overview')
@@ -826,6 +922,7 @@ export interface PublishPreviewPayload {
   template_id?: string
   template_content?: string
   rule_set_ids?: string[]
+  cage_devices?: CageDevice[]
 }
 
 export interface PublishPreviewResponse {
@@ -906,6 +1003,7 @@ export interface PublishUploadPayload {
   template_id?: string
   template_content?: string
   rule_set_ids?: string[]
+  cage_devices?: CageDevice[]
 }
 
 export const getPublishNodes = () => request<{ nodes: PublishNode[] }>('GET', '/publish/nodes')

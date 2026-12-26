@@ -1,6 +1,10 @@
 package publish
 
-import "time"
+import (
+	"time"
+
+	"github.com/wujun4code/clashforge/internal/config"
+)
 
 // RuleSet is a hosted mihomo rule-provider file stored in Cloudflare Worker KV.
 // The KV key (and therefore the access URL) is fixed at creation and never changes.
@@ -31,11 +35,12 @@ type TemplatePreset struct {
 }
 
 type PublishPreviewRequest struct {
-	NodeIDs         []string `json:"node_ids"`
-	TemplateMode    string   `json:"template_mode"` // builtin | runtime | custom
-	TemplateID      string   `json:"template_id,omitempty"`
-	TemplateContent string   `json:"template_content,omitempty"`
-	RuleSetIDs      []string `json:"rule_set_ids,omitempty"`
+	NodeIDs         []string            `json:"node_ids"`
+	TemplateMode    string              `json:"template_mode"` // builtin | runtime | custom
+	TemplateID      string              `json:"template_id,omitempty"`
+	TemplateContent string              `json:"template_content,omitempty"`
+	RuleSetIDs      []string            `json:"rule_set_ids,omitempty"`
+	CageDevices     []config.CageDevice `json:"cage_devices,omitempty"`
 }
 
 type MergeNode struct {
@@ -215,12 +220,13 @@ type WorkerVerifySaveRequest struct {
 }
 
 type PublishUploadRequest struct {
-	WorkerConfigID  string   `json:"worker_config_id"`
-	BaseName        string   `json:"base_name"`
-	Content         string   `json:"content,omitempty"`
-	NodeIDs         []string `json:"node_ids,omitempty"`
-	TemplateMode    string   `json:"template_mode,omitempty"`
-	TemplateID      string   `json:"template_id,omitempty"`
-	TemplateContent string   `json:"template_content,omitempty"`
-	RuleSetIDs      []string `json:"rule_set_ids,omitempty"`
+	WorkerConfigID  string              `json:"worker_config_id"`
+	BaseName        string              `json:"base_name"`
+	Content         string              `json:"content,omitempty"`
+	NodeIDs         []string            `json:"node_ids,omitempty"`
+	TemplateMode    string              `json:"template_mode,omitempty"`
+	TemplateID      string              `json:"template_id,omitempty"`
+	TemplateContent string              `json:"template_content,omitempty"`
+	RuleSetIDs      []string            `json:"rule_set_ids,omitempty"`
+	CageDevices     []config.CageDevice `json:"cage_devices,omitempty"`
 }

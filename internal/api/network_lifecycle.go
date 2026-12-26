@@ -17,6 +17,9 @@ func startConfiguredCore(ctx context.Context, deps Dependencies) (string, error)
 	if err := config.ValidateDNSCoexistence(deps.Config); err != nil {
 		return "", err
 	}
+	if deps.CageManager != nil {
+		deps.CageManager.OnCoreStoppingOrCrashed("mihomo 正在启动/重启，已立即切换 Fail-Closed")
+	}
 	if deps.Core.Status().Ready {
 		for _, mode := range []dns.DnsmasqMode{dns.ModeReplace, dns.ModeUpstream} {
 			if err := dns.Restore(mode); err != nil {

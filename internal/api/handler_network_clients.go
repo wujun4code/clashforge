@@ -19,6 +19,7 @@ type networkClient struct {
 	IPs       []string `json:"ips,omitempty"` // all addresses: IPv4 first, then IPv6
 	Interface string   `json:"interface,omitempty"`
 	Source    string   `json:"source,omitempty"`
+	VMVendor  string   `json:"vm_vendor,omitempty"` // QEMU/KVM, VMware, VirtualBox, Hyper-V, Parallels, Xen, Apple Virt
 }
 
 func handleGetNetworkClients(_ Dependencies) http.HandlerFunc {
@@ -147,7 +148,7 @@ func discoverNetworkClients() []networkClient {
 	// byMAC groups all addresses for one physical device by its MAC address.
 	// ipToMAC is a reverse index so MAC-less neighbor entries can be attached to
 	// an existing device once its MAC is known from a later source.
-	byMAC   := map[string]*mergedDevice{}
+	byMAC := map[string]*mergedDevice{}
 	ipToMAC := map[string]string{}
 	// noMAC holds entries whose MAC address is not yet known.
 	noMAC := map[string]*mergedDevice{}
@@ -239,6 +240,7 @@ func discoverNetworkClients() []networkClient {
 			Hostname:  dev.hostname,
 			Interface: dev.iface,
 			Source:    dev.source,
+			VMVendor:  detectVMVendor(dev.mac, dev.hostname),
 		}
 		if len(allIPs) > 1 {
 			c.IPs = allIPs
@@ -415,6 +417,42 @@ func normalizeMAC(mac string) string {
 		return ""
 	}
 	return mac
+}
+
+// detectVMVendor identifies common hypervisor virtual NICs by MAC OUI (and Apple
+// Virtualization hints) so the Cage Mode wizard can highlight AI Agent VMs.
+func detectVMVendor(mac, hostname string) string {
+	m := normalizeMAC(mac)
+	if len(m) >= 8 {
+		oui := m[:8]
+		switch oui {
+		case "52:54:00", "54:52:00", "fe:54:00":
+			return "QEMU/KVM"
+		case "00:05:69", "00:0c:29", "00:1c:14", "00:50:56":
+			return "VMware"
+		case "08:00:27", "0a:00:27":
+			return "VirtualBox"
+		case "00:15:5d":
+			return "Hyper-V"
+		case "00:1c:42":
+			return "Parallels"
+		case "00:16:3e":
+			return "Xen"
+		}
+		// Apple Virtualization.framework uses locally-administered unicast MACs;
+		// combine with hostname hints to avoid misclassifying iPhone/Android Wi-Fi.
+		if parsed, err := net.ParseMAC(m); err == nil && len(parsed) == 6 {
+			isLocallyAdmin := (parsed[0]&0x02) != 0 && (parsed[0]&0x01) == 0
+			h := strings.ToLower(strings.TrimSpace(hostname))
+			if isLocallyAdmin && (strings.Contains(h, "virt") || strings.Contains(h, "utm") ||
+				strings.Contains(h, "tart") || strings.Contains(h, "orb") ||
+				strings.Contains(h, "vm") || strings.Contains(h, "agent") ||
+				strings.Contains(h, "cage") || strings.Contains(h, "claude")) {
+				return "Apple Virt"
+			}
+		}
+	}
+	return ""
 }
 
 // parseUbusIPv4Leases parses the JSON output of `ubus call dhcp ipv4leases`.

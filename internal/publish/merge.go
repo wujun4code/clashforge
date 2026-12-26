@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wujun4code/clashforge/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -284,4 +285,37 @@ func sanitizeRuleSetKey(name string) string {
 		key = "ruleset"
 	}
 	return key
+}
+
+// InjectCageDevices applies ClashForge Cage Mode isolation into a merged publish YAML.
+// When enabled Cage devices are provided, it validates them, forces ipv6:false and
+// sniffer.enable:true, adds locked 🔒 Cage-<name> proxy-groups, and prepends all
+// strict isolation rules at the very top of rules: (before every other rule).
+func InjectCageDevices(yamlStr string, devices []config.CageDevice, includeListeners bool) (string, error) {
+	enabled := config.EnabledCageDevices(devices)
+	if len(enabled) == 0 {
+		return yamlStr, nil
+	}
+	normalized, err := config.NormalizeCageDevices(enabled)
+	if err != nil {
+		return yamlStr, fmt.Errorf("invalid cage devices: %w", err)
+	}
+	var root map[string]interface{}
+	if err := yaml.Unmarshal([]byte(yamlStr), &root); err != nil {
+		return yamlStr, fmt.Errorf("parse yaml for cage injection: %w", err)
+	}
+	if root == nil {
+		return yamlStr, nil
+	}
+
+	root = config.ApplyCageConfig(root, normalized, config.CageApplyOptions{
+		IncludeListeners: includeListeners,
+		StrictProxyCheck: false,
+	})
+
+	out, err := yaml.Marshal(root)
+	if err != nil {
+		return yamlStr, fmt.Errorf("marshal yaml after cage injection: %w", err)
+	}
+	return string(out), nil
 }

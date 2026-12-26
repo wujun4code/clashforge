@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
+	"github.com/wujun4code/clashforge/internal/cage"
 	"github.com/wujun4code/clashforge/internal/config"
 	"github.com/wujun4code/clashforge/internal/core"
 	"github.com/wujun4code/clashforge/internal/geodata"
@@ -45,6 +46,7 @@ type Dependencies struct {
 	GeoDataManager   *geodata.Manager
 	QuickStartStore  *quickstart.Store
 	SelfUpdater      *selfupdate.Updater
+	CageManager      *cage.Manager
 }
 
 // NewRouter builds the HTTP router with all routes registered.
@@ -198,6 +200,11 @@ func NewRouter(deps Dependencies) http.Handler {
 		if deps.SSEBroker != nil {
 			api.Get("/events", deps.SSEBroker.Handler())
 		}
+		// Cage Mode (AI Agent VM strict isolation)
+		api.Get("/cage/devices", handleGetCageDevices(deps))
+		api.Put("/cage/devices", handlePutCageDevices(deps))
+		api.Post("/cage/check", handleCageCheck(deps))
+		api.Post("/cage/preview-rules", handleCagePreviewRules(deps))
 		// QuickStart v2
 		api.Post("/quickstart/validate-cf", handleQuickStartValidateCF())
 		api.Post("/quickstart/validate-vps", handleQuickStartValidateVPS(deps.NodeStore))
@@ -209,6 +216,15 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	// Direct /api/cage/* aliases protected by the same auth middleware.
+	r.Route("/api/cage", func(cageAPI chi.Router) {
+		cageAPI.Use(authMiddleware(deps.Config.Security.APISecret))
+		cageAPI.Get("/devices", handleGetCageDevices(deps))
+		cageAPI.Put("/devices", handlePutCageDevices(deps))
+		cageAPI.Post("/check", handleCageCheck(deps))
+		cageAPI.Post("/preview-rules", handleCagePreviewRules(deps))
 	})
 
 	// Deliberately unauthenticated (unlike everything under /api/v1): a

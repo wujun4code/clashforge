@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/wujun4code/clashforge/internal/cage"
 	"github.com/wujun4code/clashforge/internal/config"
 	"github.com/wujun4code/clashforge/internal/core"
 	"github.com/wujun4code/clashforge/internal/dns"
@@ -19,7 +20,11 @@ import (
 
 // installStartupWatchdog shares a lock with daemon startup/shutdown; callbacks
 // cannot interleave ownership transitions with those daemon entry points.
-func installStartupWatchdog(cfg *config.MetaclashConfig, subManager *subscription.Manager, coreManager *core.CoreManager, nfManager *netfilter.Manager) *sync.Mutex {
+func installStartupWatchdog(cfg *config.MetaclashConfig, subManager *subscription.Manager, coreManager *core.CoreManager, nfManager *netfilter.Manager, cageManager ...*cage.Manager) *sync.Mutex {
+	var cm *cage.Manager
+	if len(cageManager) > 0 {
+		cm = cageManager[0]
+	}
 	// Serialize crash/recovery callbacks. A delayed crash callback must not tear
 	// down takeover after a newer process has already recovered.
 	recoveryMu := &sync.Mutex{}
@@ -28,6 +33,9 @@ func installStartupWatchdog(cfg *config.MetaclashConfig, subManager *subscriptio
 		defer recoveryMu.Unlock()
 		if coreManager.Status().Ready {
 			return
+		}
+		if cm != nil {
+			cm.OnCoreStoppingOrCrashed("mihomo 异常崩溃，Cage 设备已立即切换 Fail-Closed")
 		}
 		if err := restoreDNSAfterCrash(cfg, dns.Restore); err != nil {
 			log.Error().Err(err).Msg("crash DNS restore failed; retaining netfilter ownership for retry")
@@ -58,6 +66,11 @@ func installStartupWatchdog(cfg *config.MetaclashConfig, subManager *subscriptio
 			return
 		}
 		log.Info().Msg("watchdog network recovery completed")
+		if cm != nil {
+			if _, err := cm.SyncRuntime(ctx, true); err != nil {
+				log.Warn().Err(err).Msg("watchdog cage runtime sync failed")
+			}
+		}
 	})
 
 	return recoveryMu
@@ -71,8 +84,9 @@ func startupNetfilterConfig(cfg *config.MetaclashConfig, cm *core.CoreManager) n
 		BypassFakeIP:      shouldBypassFakeIPOnStartup(cfg), BypassCIDR: cfg.Network.BypassCIDR,
 		EnableIPv6: cfg.Network.IPv6, DropQUIC: cfg.Network.DropQUIC,
 		WANInterface: cfg.Network.WANInterface, TunDevice: cfg.Network.TUN.Device,
-		TunRelayOwner: cm.TUNRelayOwner(cfg.Network.TUN.Stack),
-		FakeIPRange:   config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
+		TunRelayOwner:   cm.TUNRelayOwner(cfg.Network.TUN.Stack),
+		TunReadyTimeout: 10 * time.Second,
+		FakeIPRange:     config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
 	}
 }
 

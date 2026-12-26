@@ -209,6 +209,21 @@ func GenerateAndWrite(cfg *config.MetaclashConfig, subMgr *subscription.Manager)
 		return false, err
 	}
 
+	// Inject Cage Mode isolation rules, locked proxy-groups, and isolated
+	// loopback listeners AFTER per-device sub-rules so Cage rules always sit
+	// at index 0 (above every normal/CN/LAN/private/device-group rule).
+	cageDevicesPath := config.CageDevicesPath(cfg.Core.DataDir)
+	cageDevices, err := config.LoadCageDevices(cageDevicesPath)
+	if err != nil {
+		return false, errors.New("persistent cage devices unavailable or corrupt")
+	}
+	if len(config.EnabledCageDevices(cageDevices)) > 0 {
+		generated = config.ApplyCageConfig(generated, cageDevices, config.CageApplyOptions{
+			IncludeListeners: true,
+			StrictProxyCheck: true,
+		})
+	}
+
 	data, err := config.MarshalYAML(generated)
 	if err != nil {
 		return false, err
