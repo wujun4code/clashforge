@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       openwrt_version:
-        description: 'OpenWrt version (e.g. 24.10.2, empty = latest stable)'
+        description: 'OpenWrt version (e.g. 24.10.8, empty = latest stable 24.10.x)'
         required: false
         default: ''
   release:
@@ -16,6 +16,7 @@ on:
 jobs:
   build-hyperv-image:
     name: Build Hyper-V VHDX
+    if: github.event_name != 'release' || github.event.release.tag_name != 'hyperv-router-latest'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -23,6 +24,7 @@ jobs:
       # Hoisted to job level so step `if:` can use env.R2_ACCOUNT_ID != ''
       # (secrets context is unavailable in step-level if: expressions).
       R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      ROLLING_TAG: hyperv-router-latest
 
     steps:
       - uses: actions/checkout@v4
@@ -36,8 +38,15 @@ jobs:
 
       - name: Build UI
         run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          FULL_SHA="$(git rev-parse HEAD)"
+          CF_VER="hyperv-${SHORT_SHA}"
+          echo "CLASHFORGE_VER=${CF_VER}" >> "$GITHUB_ENV"
+          echo "CLASHFORGE_SHA=${FULL_SHA}" >> "$GITHUB_ENV"
+          echo "CLASHFORGE_SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
           cd ui && npm ci
-          VITE_APP_VERSION="hyperv-$(git rev-parse --short HEAD)" npm run build
+          VITE_APP_VERSION="${CF_VER}" npm run build
+          rm -rf ../internal/api/ui_dist/*
           mkdir -p ../internal/api/ui_dist
           cp -r dist/* ../internal/api/ui_dist/
 
@@ -56,7 +65,7 @@ jobs:
           mkdir -p dist
           go build \
             -trimpath \
-            -ldflags="-s -w -X main.buildVersion=hyperv-$(git rev-parse --short HEAD)" \
+            -ldflags="-s -w -X main.buildVersion=${CLASHFORGE_VER}" \
             -o dist/clashforge-linux-amd64 \
             ./cmd/clashforge
           echo "binary: $(ls -lh dist/clashforge-linux-amd64)"
@@ -75,11 +84,11 @@ jobs:
             local dest="$1"; shift
             for url in "$@"; do
               if curl -fsSL --max-time 120 -o "$dest" "$url" 2>/dev/null; then
-                echo "  ✓ $(basename $dest)  $(du -sh "$dest" | cut -f1)"
+                echo "  ✓ $(basename "$dest")  $(du -sh "$dest" | cut -f1)"
                 return 0
               fi
             done
-            echo "  ✗ $(basename $dest) — all mirrors failed" >&2
+            echo "  ✗ $(basename "$dest") — all mirrors failed" >&2
             return 1
           }
           dl /tmp/geodata/country.mmdb \
@@ -92,155 +101,237 @@ jobs:
             "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" \
             "https://cdn.jsdmirror.com/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
 
-      # ── 5. Resolve OpenWrt version + download image ───────────────────────
+      # ── 5. Resolve OpenWrt version (default: latest stable 24.10.x) ───────
       - name: Resolve OpenWrt version
         id: openwrt
         run: |
           INPUT="${{ github.event.inputs.openwrt_version }}"
           if [ -n "$INPUT" ]; then
-            VER="$INPUT"
+            VER="${INPUT#v}"
           else
-            RAW=$(curl -sfL -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/openwrt/openwrt/releases?per_page=20" \
-              | jq -r '[.[] | select(.prerelease == false)][0].tag_name')
+            RELEASES=$(curl -sfL -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/openwrt/openwrt/releases?per_page=30")
+            # Default to latest 24.10.x LTS (uses opkg, compatible with ClashForge
+            # self-update, clashforgectl, and full kmod-nft-tproxy/socket/tun feeds).
+            RAW=$(printf '%s' "$RELEASES" \
+              | jq -r '[.[] | select(.prerelease == false and (.tag_name | startswith("v24.10.")))][0].tag_name // empty')
+            if [ -z "$RAW" ]; then
+              RAW=$(printf '%s' "$RELEASES" \
+                | jq -r '[.[] | select(.prerelease == false)][0].tag_name')
+            fi
             VER="${RAW#v}"
           fi
+          if [ -z "$VER" ] || [ "$VER" = "null" ]; then
+            echo "ERROR: failed to resolve OpenWrt version" >&2
+            exit 1
+          fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "OPENWRT_VER=$VER" >> "$GITHUB_ENV"
           echo "OpenWrt version: $VER"
 
-      - name: Download OpenWrt x86_64 ext4 image
+      # ── 6. Build custom OpenWrt image via official ImageBuilder ───────────
+      - name: Build OpenWrt x86_64 image with ClashForge & kernel modules
         run: |
-          VER="${{ steps.openwrt.outputs.version }}"
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd file rsync unzip gawk qemu-utils e2fsprogs >/dev/null
+
+          VER="${OPENWRT_VER}"
           BASE="https://downloads.openwrt.org/releases/${VER}/targets/x86/64"
 
-          # Discover the exact filename from sha256sums (handles minor naming differences)
-          IMAGE_NAME=$(curl -sfL "${BASE}/sha256sums" \
-            | grep "ext4-combined\.img\.gz" | grep -v efi \
-            | head -1 | awk '{print $2}' | sed 's/^\*//')
+          echo "=== Discovering ImageBuilder archive for OpenWrt ${VER} ==="
+          SHA_LIST=$(curl -fsSL "${BASE}/sha256sums")
+          IB_LINE=$(printf '%s\n' "$SHA_LIST" | grep -E "openwrt-imagebuilder-${VER}-x86-64\.Linux-x86_64\.tar\.(zst|xz)$" | head -1)
+          if [ -z "$IB_LINE" ]; then
+            echo "ERROR: could not find ImageBuilder archive for OpenWrt ${VER}" >&2
+            exit 1
+          fi
+          IB_SHA=$(printf '%s' "$IB_LINE" | awk '{print $1}')
+          IB_FILE=$(printf '%s' "$IB_LINE" | awk '{print $2}' | sed 's/^\*//')
+          echo "Downloading ${IB_FILE}..."
+          for retry in 1 2 3; do
+            curl -fsSL --max-time 300 -o "/tmp/${IB_FILE}" "${BASE}/${IB_FILE}"
+            ACTUAL_SHA=$(sha256sum "/tmp/${IB_FILE}" | awk '{print $1}')
+            if [ "$ACTUAL_SHA" = "$IB_SHA" ]; then
+              echo "  ✓ ImageBuilder SHA256 verified: ${ACTUAL_SHA}"
+              break
+            fi
+            echo "  ✗ SHA256 mismatch on attempt ${retry}: expected ${IB_SHA}, got ${ACTUAL_SHA}" >&2
+            rm -f "/tmp/${IB_FILE}"
+            [ "$retry" -lt 3 ] && sleep $((retry * 10)) || exit 1
+          done
 
-          if [ -z "$IMAGE_NAME" ]; then
-            echo "ERROR: could not determine image filename for OpenWrt $VER" >&2
+          rm -rf /tmp/ib /tmp/openwrt-files
+          mkdir -p /tmp/ib
+          if [[ "$IB_FILE" == *.tar.zst ]]; then
+            tar --zstd -xf "/tmp/${IB_FILE}" -C /tmp/ib --strip-components=1
+          else
+            tar -xf "/tmp/${IB_FILE}" -C /tmp/ib --strip-components=1
+          fi
+          rm -f "/tmp/${IB_FILE}"
+
+          echo "=== Preparing custom rootfs overlay (/tmp/openwrt-files) ==="
+          F="/tmp/openwrt-files"
+          mkdir -p \
+            "$F/usr/bin" \
+            "$F/etc/init.d" \
+            "$F/etc/rc.d" \
+            "$F/etc/config" \
+            "$F/etc/metaclash" \
+            "$F/etc/uci-defaults" \
+            "$F/usr/share/metaclash" \
+            "$F/usr/share/luci/menu.d" \
+            "$F/www/luci-static/resources/view/clashforge" \
+            "$F/usr/share/rpcd/acl.d"
+
+          # Binaries
+          cp dist/clashforge-linux-amd64 "$F/usr/bin/clashforge"
+          chmod 755 "$F/usr/bin/clashforge"
+          cp /tmp/mihomo "$F/usr/bin/mihomo-clashforge"
+          chmod 755 "$F/usr/bin/mihomo-clashforge"
+
+          # LuCI files
+          cp openwrt/files/usr/share/luci/menu.d/luci-app-clashforge.json "$F/usr/share/luci/menu.d/"
+          cp openwrt/files/www/luci-static/resources/view/clashforge/main.js "$F/www/luci-static/resources/view/clashforge/"
+          cp openwrt/files/usr/share/rpcd/acl.d/luci-app-clashforge.json "$F/usr/share/rpcd/acl.d/"
+
+          # Init script + preflight + helpers
+          cp openwrt/files/etc/init.d/metaclash "$F/etc/init.d/clashforge"
+          chmod 755 "$F/etc/init.d/clashforge"
+          ln -sf /etc/init.d/clashforge "$F/etc/rc.d/S99clashforge"
+          cp openwrt/files/usr/share/metaclash/preflight.sh "$F/usr/share/metaclash/preflight.sh"
+          chmod 644 "$F/usr/share/metaclash/preflight.sh"
+
+          cp openwrt/files/etc/metaclash/uninstall-clashforge.sh "$F/usr/bin/uninstall-clashforge"
+          chmod 755 "$F/usr/bin/uninstall-clashforge"
+          if [ -f openwrt/files/usr/bin/clashforge-diag ]; then
+            cp openwrt/files/usr/bin/clashforge-diag "$F/usr/bin/clashforge-diag"
+            chmod 755 "$F/usr/bin/clashforge-diag"
+          fi
+
+          # Hyper-V tailored ClashForge config + overrides
+          cp openwrt/hyperv/etc/metaclash/config.toml "$F/etc/metaclash/config.toml"
+          if [ -f openwrt/files/etc/metaclash/overrides.yaml.example ]; then
+            cp openwrt/files/etc/metaclash/overrides.yaml.example "$F/etc/metaclash/overrides.yaml"
+          else
+            printf '# ClashForge overrides\n' > "$F/etc/metaclash/overrides.yaml"
+          fi
+
+          # Seed GeoData in both /usr/share/metaclash and /etc/metaclash (zero first-run downloads)
+          for gf in country.mmdb GeoIP.dat GeoSite.dat; do
+            cp "/tmp/geodata/${gf}" "$F/usr/share/metaclash/${gf}"
+            cp "/tmp/geodata/${gf}" "$F/etc/metaclash/${gf}"
+          done
+
+          # Hyper-V network, DHCP (192.168.77.100-200), system, and first-boot firewall rules
+          cp openwrt/hyperv/etc/config/network "$F/etc/config/network"
+          cp openwrt/hyperv/etc/config/dhcp "$F/etc/config/dhcp"
+          cp openwrt/hyperv/etc/config/system "$F/etc/config/system"
+          cp openwrt/hyperv/etc/config/firewall-clashforge "$F/usr/share/metaclash/firewall-clashforge"
+          cp openwrt/hyperv/etc/uci-defaults/99-clashforge-hyperv "$F/etc/uci-defaults/99-clashforge-hyperv"
+          chmod 755 "$F/etc/uci-defaults/99-clashforge-hyperv"
+
+          # Ensure Linux LF line endings for all text scripts/configs in overlay
+          sed -i 's/\r$//' \
+            "$F/etc/init.d/clashforge" \
+            "$F/usr/share/metaclash/preflight.sh" \
+            "$F/usr/bin/uninstall-clashforge" \
+            "$F/etc/metaclash/config.toml" \
+            "$F/etc/config/network" \
+            "$F/etc/config/dhcp" \
+            "$F/etc/config/system" \
+            "$F/usr/share/metaclash/firewall-clashforge" \
+            "$F/etc/uci-defaults/99-clashforge-hyperv"
+
+          echo "=== Building OpenWrt ext4-combined image with required kmods & tools ==="
+          REQUIRED_PKGS="luci ca-bundle curl ip-full nftables kmod-nft-nat kmod-nft-tproxy kmod-nft-socket kmod-tun"
+          echo "INCLUDED_PACKAGES=${REQUIRED_PKGS}" >> "$GITHUB_ENV"
+
+          pushd /tmp/ib >/dev/null
+          make image \
+            PROFILE="generic" \
+            PACKAGES="${REQUIRED_PKGS}" \
+            FILES="${F}" \
+            ROOTFS_PARTSIZE="512"
+          popd >/dev/null
+
+          IMG_GZ=$(find /tmp/ib/bin/targets/x86/64 -maxdepth 1 -name '*-generic-ext4-combined.img.gz' ! -name '*-efi.img.gz' | head -1)
+          MANIFEST=$(find /tmp/ib/bin/targets/x86/64 -maxdepth 1 -name '*.manifest' | head -1)
+          if [ -z "$IMG_GZ" ] || [ ! -f "$IMG_GZ" ]; then
+            echo "ERROR: ImageBuilder did not produce generic-ext4-combined.img.gz" >&2
+            ls -la /tmp/ib/bin/targets/x86/64/ >&2 || true
+            exit 1
+          fi
+          echo "Built image: ${IMG_GZ}"
+          echo "Manifest: ${MANIFEST}"
+
+          echo "=== Verifying required packages in manifest ==="
+          for pkg in luci ca-bundle curl ip-full kmod-nft-nat kmod-nft-tproxy kmod-nft-socket kmod-tun; do
+            if grep -qE "^${pkg}[[:space:]]" "$MANIFEST"; then
+              echo "  ✓ manifest contains ${pkg}"
+            else
+              echo "  ✗ MISSING package in manifest: ${pkg}" >&2
+              exit 1
+            fi
+          done
+          if grep -qE "^nftables(-json|-nojson)?[[:space:]]" "$MANIFEST"; then
+            echo "  ✓ manifest contains nftables"
+          else
+            echo "  ✗ MISSING nftables in manifest" >&2
             exit 1
           fi
 
-          echo "Downloading: $IMAGE_NAME"
-          # CDN occasionally returns a non-gzip body with HTTP 200 — verify
-          # magic bytes (gzip = 1f8b) and retry up to 3 times.
-          for retry in 1 2 3; do
-            HTTP=$(curl -sSL -o /tmp/openwrt.img.gz -w "%{http_code}" "${BASE}/${IMAGE_NAME}")
-            MAGIC=$(xxd -l 2 -p /tmp/openwrt.img.gz 2>/dev/null || echo "")
-            if [ "$MAGIC" = "1f8b" ]; then
-              printf 'Valid gzip on attempt %s (HTTP %s)\n' "$retry" "$HTTP"
-              break
-            fi
-            SZ=$(du -sh /tmp/openwrt.img.gz 2>/dev/null | cut -f1)
-            printf 'Attempt %s bad: HTTP=%s magic=%s size=%s\n' "$retry" "$HTTP" "$MAGIC" "$SZ" >&2
-            head -c 200 /tmp/openwrt.img.gz 2>/dev/null | strings | head -5 >&2 || true
-            rm -f /tmp/openwrt.img.gz
-            [ "$retry" -lt 3 ] && sleep $((retry * 10)) || { echo "No valid gzip after 3 attempts" >&2; exit 1; }
-          done
-          # OpenWrt combined images have non-gzip trailing bytes; gunzip exits 2
-          # ("trailing garbage ignored") but the output is complete.  The ||
-          # clause accepts exit 2 while still failing on exit 1 (real error).
-          gunzip -c /tmp/openwrt.img.gz > /tmp/openwrt.img || [ "$?" -eq 2 ]
-          rm /tmp/openwrt.img.gz
-          RAW_SIZE=$(du -sh /tmp/openwrt.img | cut -f1)
-          echo "Raw image: $RAW_SIZE"
-          echo "OPENWRT_VER=$VER" >> "$GITHUB_ENV"
+          # Extract raw image (OpenWrt combined images may have trailing bytes -> exit 2)
+          gunzip -c "$IMG_GZ" > /tmp/openwrt.img || [ "$?" -eq 2 ]
+          echo "Raw image size: $(du -sh /tmp/openwrt.img | cut -f1)"
 
-      # ── 6. Mount image, install ClashForge, configure network ─────────────
-      - name: Customize OpenWrt image
-        run: |
-          sudo apt-get install -y cloud-guest-utils e2fsprogs >/dev/null 2>&1
-
-          echo "=== Expanding image (+512 MB for binaries + GeoData) ==="
-          truncate -s +512M /tmp/openwrt.img
-          EXP=$(sudo losetup -fP --show /tmp/openwrt.img)
-          sudo growpart "$EXP" 2
-          sudo e2fsck -fy "${EXP}p2" >/dev/null 2>&1 || true
-          sudo resize2fs "${EXP}p2"
-          sudo losetup -d "$EXP"
-
+          echo "=== Verifying built rootfs contents and kernel modules ==="
           LOOP=$(sudo losetup -fP --show /tmp/openwrt.img)
-          echo "loop device: $LOOP"
-          sleep 1
-          lsblk "$LOOP"
-
           sudo mkdir -p /mnt/openwrt
-          sudo mount "${LOOP}p2" /mnt/openwrt
-
-          echo "=== Installing ClashForge binaries ==="
-          sudo cp dist/clashforge-linux-amd64 /mnt/openwrt/usr/bin/clashforge
-          sudo chmod 755 /mnt/openwrt/usr/bin/clashforge
-          sudo cp /tmp/mihomo /mnt/openwrt/usr/bin/mihomo-clashforge
-          sudo chmod 755 /mnt/openwrt/usr/bin/mihomo-clashforge
-
-          echo "=== Installing LuCI files ==="
-          sudo mkdir -p \
-            /mnt/openwrt/usr/share/luci/menu.d \
-            /mnt/openwrt/www/luci-static/resources/view/clashforge \
-            /mnt/openwrt/usr/share/rpcd/acl.d \
-            /mnt/openwrt/usr/share/metaclash \
-            /mnt/openwrt/etc/metaclash
-
-          sudo cp openwrt/files/usr/share/luci/menu.d/luci-app-clashforge.json \
-               /mnt/openwrt/usr/share/luci/menu.d/
-          sudo cp openwrt/files/www/luci-static/resources/view/clashforge/main.js \
-               /mnt/openwrt/www/luci-static/resources/view/clashforge/
-          sudo cp openwrt/files/usr/share/rpcd/acl.d/luci-app-clashforge.json \
-               /mnt/openwrt/usr/share/rpcd/acl.d/
-
-          echo "=== Installing init.d + helpers ==="
-          sudo cp openwrt/files/etc/init.d/metaclash /mnt/openwrt/etc/init.d/clashforge
-          sudo cp openwrt/files/usr/share/metaclash/preflight.sh /mnt/openwrt/usr/share/metaclash/preflight.sh
-          sudo chmod 755 /mnt/openwrt/etc/init.d/clashforge
-          # Enable at boot (rc.d symlink, as if opkg install had run)
-          sudo ln -sf /etc/init.d/clashforge /mnt/openwrt/etc/rc.d/S99clashforge
-
-          sudo cp openwrt/files/etc/metaclash/uninstall-clashforge.sh \
-               /mnt/openwrt/usr/bin/uninstall-clashforge
-          sudo chmod 755 /mnt/openwrt/usr/bin/uninstall-clashforge
-          if [ -f openwrt/files/usr/bin/clashforge-diag ]; then
-            sudo cp openwrt/files/usr/bin/clashforge-diag /mnt/openwrt/usr/bin/clashforge-diag
-            sudo chmod 755 /mnt/openwrt/usr/bin/clashforge-diag
+          sudo mount -o ro "${LOOP}p2" /mnt/openwrt
+          verify_ok=1
+          for path in \
+            /mnt/openwrt/usr/bin/clashforge \
+            /mnt/openwrt/usr/bin/mihomo-clashforge \
+            /mnt/openwrt/etc/init.d/clashforge \
+            /mnt/openwrt/etc/rc.d/S99clashforge \
+            /mnt/openwrt/etc/metaclash/config.toml \
+            /mnt/openwrt/etc/metaclash/country.mmdb \
+            /mnt/openwrt/etc/metaclash/GeoIP.dat \
+            /mnt/openwrt/etc/metaclash/GeoSite.dat \
+            /mnt/openwrt/etc/config/network \
+            /mnt/openwrt/etc/config/dhcp \
+            /mnt/openwrt/etc/uci-defaults/99-clashforge-hyperv; do
+            if [ ! -e "$path" ]; then
+              echo "  ✗ Missing expected file: $path" >&2
+              verify_ok=0
+            fi
+          done
+          if ! grep -q 'binary = "/usr/bin/mihomo-clashforge"' /mnt/openwrt/etc/metaclash/config.toml; then
+            echo "  ✗ config.toml binary path does not match /usr/bin/mihomo-clashforge" >&2
+            verify_ok=0
           fi
-
-          echo "=== Seeding default config ==="
-          sudo cp openwrt/files/etc/metaclash/config.toml.example \
-               /mnt/openwrt/etc/metaclash/config.toml
-          if [ -f openwrt/files/etc/metaclash/overrides.yaml.example ]; then
-            sudo cp openwrt/files/etc/metaclash/overrides.yaml.example \
-                 /mnt/openwrt/etc/metaclash/overrides.yaml
-          fi
-
-          echo "=== Bundling GeoData ==="
-          sudo cp /tmp/geodata/country.mmdb /mnt/openwrt/usr/share/metaclash/
-          sudo cp /tmp/geodata/GeoIP.dat    /mnt/openwrt/usr/share/metaclash/
-          sudo cp /tmp/geodata/GeoSite.dat  /mnt/openwrt/usr/share/metaclash/
-          ls -lh /mnt/openwrt/usr/share/metaclash/
-
-          echo "=== Configuring network for Hyper-V ==="
-          # eth0 → WAN: DHCP client from Hyper-V Default Switch (internet via NAT)
-          # eth1 → LAN bridge: 192.168.77.1, dnsmasq serves DHCP to host
-          sudo cp openwrt/hyperv/etc/config/network /mnt/openwrt/etc/config/network
-
-          echo "=== Configuring firewall: allow ClashForge ports from LAN ==="
-          sudo cat openwrt/hyperv/etc/config/firewall-clashforge \
-            | sudo tee -a /mnt/openwrt/etc/config/firewall > /dev/null
-
-          echo "=== Setting hostname ==="
-          sudo cp openwrt/hyperv/etc/config/system /mnt/openwrt/etc/config/system
-
-          echo "=== Unmounting ==="
+          for ko in tun.ko nft_tproxy.ko nft_socket.ko nf_nat.ko; do
+            if find /mnt/openwrt/lib/modules -name "$ko" | grep -q .; then
+              echo "  ✓ kernel module present: $ko"
+            else
+              echo "  ✗ MISSING kernel module in rootfs: $ko" >&2
+              verify_ok=0
+            fi
+          done
           sudo umount /mnt/openwrt
           sudo losetup -d "$LOOP"
+          if [ "$verify_ok" -ne 1 ]; then
+            echo "ERROR: rootfs verification failed" >&2
+            exit 1
+          fi
+          echo "✓ All ClashForge files, configs, GeoData, and kernel modules verified!"
 
-      # ── 7. Convert raw → VHDX ────────────────────────────────────────────
-      - name: Convert to VHDX
+      # ── 7. Convert raw → VHDX & generate metadata ─────────────────────────
+      - name: Convert to VHDX and generate manifest
         run: |
-          sudo apt-get install -y qemu-utils >/dev/null 2>&1
-
-          OUTFILE="clashforge-openwrt-${{ env.OPENWRT_VER }}-hyperv.vhdx"
+          set -euo pipefail
+          OUTFILE="clashforge-openwrt-${OPENWRT_VER}-hyperv.vhdx"
           qemu-img convert \
             -f raw \
             -O vhdx \
@@ -248,12 +339,59 @@ jobs:
             /tmp/openwrt.img \
             "/tmp/${OUTFILE}"
 
-          echo "VHDX: $(du -sh /tmp/${OUTFILE})"
-          echo "VHDX_FILE=$OUTFILE" >> "$GITHUB_ENV"
+          SIZE_BYTES=$(stat -c%s "/tmp/${OUTFILE}")
+          SHA256=$(sha256sum "/tmp/${OUTFILE}" | awk '{print $1}')
+          printf '%s  %s\n' "$SHA256" "$OUTFILE" > "/tmp/${OUTFILE}.sha256"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-          # SHA256
-          sha256sum "/tmp/${OUTFILE}" > "/tmp/${OUTFILE}.sha256"
-          cat "/tmp/${OUTFILE}.sha256"
+          GH_VHDX_URL="https://github.com/${{ github.repository }}/releases/download/${ROLLING_TAG}/${OUTFILE}"
+          GH_SHA_URL="${GH_VHDX_URL}.sha256"
+          R2_PUBLIC_URL="https://dl.wei1xuan.com"
+          R2_VHDX_URL="${R2_PUBLIC_URL}/${OUTFILE}"
+          R2_SHA_URL="${R2_VHDX_URL}.sha256"
+
+          echo "VHDX: $(du -sh "/tmp/${OUTFILE}") (${SIZE_BYTES} bytes)"
+          echo "SHA256: ${SHA256}"
+          echo "VHDX_FILE=${OUTFILE}" >> "$GITHUB_ENV"
+          echo "VHDX_SIZE_BYTES=${SIZE_BYTES}" >> "$GITHUB_ENV"
+          echo "VHDX_SHA256=${SHA256}" >> "$GITHUB_ENV"
+          echo "BUILT_AT=${BUILT_AT}" >> "$GITHUB_ENV"
+          echo "GH_VHDX_URL=${GH_VHDX_URL}" >> "$GITHUB_ENV"
+          echo "R2_VHDX_URL=${R2_VHDX_URL}" >> "$GITHUB_ENV"
+
+          jq -n \
+            --arg openwrt_version "$OPENWRT_VER" \
+            --arg clashforge_version "$CLASHFORGE_VER" \
+            --arg clashforge_commit "$CLASHFORGE_SHA" \
+            --arg vhdx "$OUTFILE" \
+            --argjson size_bytes "$SIZE_BYTES" \
+            --arg sha256 "$SHA256" \
+            --arg github_vhdx_url "$GH_VHDX_URL" \
+            --arg github_sha256_url "$GH_SHA_URL" \
+            --arg r2_vhdx_url "$R2_VHDX_URL" \
+            --arg r2_sha256_url "$R2_SHA_URL" \
+            --arg vhdx_url "$GH_VHDX_URL" \
+            --arg sha256_url "$GH_SHA_URL" \
+            --arg built_at "$BUILT_AT" \
+            --arg pkgs "$INCLUDED_PACKAGES" \
+            '{
+              openwrt_version: $openwrt_version,
+              clashforge_version: $clashforge_version,
+              clashforge_commit: $clashforge_commit,
+              vhdx: $vhdx,
+              size_bytes: $size_bytes,
+              sha256: $sha256,
+              generation: 1,
+              github_vhdx_url: $github_vhdx_url,
+              github_sha256_url: $github_sha256_url,
+              r2_vhdx_url: $r2_vhdx_url,
+              r2_sha256_url: $r2_sha256_url,
+              vhdx_url: $vhdx_url,
+              sha256_url: $sha256_url,
+              included_packages: ($pkgs | split(" ")),
+              built_at: $built_at
+            }' > /tmp/hyperv-latest.json
+          cat /tmp/hyperv-latest.json
 
       # ── 8. Upload artifact ────────────────────────────────────────────────
       - name: Upload VHDX artifact
@@ -263,16 +401,10 @@ jobs:
           path: |
             /tmp/clashforge-openwrt-*.vhdx
             /tmp/clashforge-openwrt-*.sha256
+            /tmp/hyperv-latest.json
           retention-days: 30
 
       # ── 9. Mirror VHDX to Cloudflare R2 (optional) ──────────────────────────
-      # Required secrets (all must be set to enable this step):
-      #   R2_ACCOUNT_ID        — Cloudflare account ID
-      #   R2_ACCESS_KEY_ID     — R2 API token Access Key ID
-      #   R2_SECRET_ACCESS_KEY — R2 API token Secret Access Key
-      #   R2_BUCKET            — R2 bucket name
-      #   R2_PUBLIC_URL        — public base URL, e.g. https://pub-xxx.r2.dev
-      #                          or a custom domain like https://releases.example.com
       - name: Mirror VHDX to Cloudflare R2
         if: env.R2_ACCOUNT_ID != ''
         env:
@@ -281,6 +413,7 @@ jobs:
           R2_BUCKET:             ${{ secrets.R2_BUCKET_NAME }}
           R2_PUBLIC_URL:         https://dl.wei1xuan.com
         run: |
+          set -euo pipefail
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           aws s3 cp "/tmp/${VHDX_FILE}" "s3://${R2_BUCKET}/${VHDX_FILE}" \
             --endpoint-url "$ENDPOINT" --no-progress
@@ -290,25 +423,95 @@ jobs:
             --endpoint-url "$ENDPOINT" --no-progress
           aws s3 cp scripts/install.ps1 "s3://${R2_BUCKET}/install.ps1" \
             --endpoint-url "$ENDPOINT" --no-progress
-          CDN_URL="${R2_PUBLIC_URL%/}/${VHDX_FILE}"
-          echo "CDN_VHDX_URL=${CDN_URL}" >> "$GITHUB_ENV"
-          echo "Mirrored to R2: ${CDN_URL}"
-          echo "clashforgectl.ps1 mirrored to R2: ${R2_PUBLIC_URL%/}/clashforgectl.ps1"
 
-          # Publish latest-version manifest so clashforgectl.ps1 can discover
-          # the VHDX URL without hitting the GitHub API (useful in CN networks).
-          # Use printf to avoid YAML-unsafe heredoc with { } at column 0.
-          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          printf '{"openwrt_version":"%s","vhdx":"%s","vhdx_url":"%s","sha256_url":"%s","built_at":"%s"}\n' \
-            "$OPENWRT_VER" "$VHDX_FILE" "$CDN_URL" "${CDN_URL}.sha256" "$BUILT_AT" \
-            > /tmp/hyperv-latest.json
+          # Update manifest vhdx_url/sha256_url to prefer R2 CDN for CN clients
+          jq \
+            --arg vhdx_url "${R2_VHDX_URL}" \
+            --arg sha256_url "${R2_VHDX_URL}.sha256" \
+            '.vhdx_url = $vhdx_url | .sha256_url = $sha256_url' \
+            /tmp/hyperv-latest.json > /tmp/hyperv-latest-r2.json
+          mv /tmp/hyperv-latest-r2.json /tmp/hyperv-latest.json
           cat /tmp/hyperv-latest.json
+
           aws s3 cp /tmp/hyperv-latest.json "s3://${R2_BUCKET}/hyperv-latest.json" \
             --endpoint-url "$ENDPOINT" --no-progress \
             --content-type "application/json" --cache-control "no-cache"
-          echo "hyperv-latest.json published to R2"
+          echo "Mirrored to R2: ${R2_VHDX_URL}"
 
-      # ── 10. Attach to GitHub Release (when triggered by release event) ────────
+      # ── 10. Publish / Update fixed rolling GitHub Release (hyperv-router-latest)
+      - name: Publish rolling GitHub Release (hyperv-router-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f "${ROLLING_TAG}" "${GITHUB_SHA}"
+          git push -f origin "refs/tags/${ROLLING_TAG}"
+
+          cat > /tmp/hyperv-release-notes.md <<EOF
+          ## ClashForge Hyper-V 虚拟路由器最新镜像
+
+          - **OpenWrt 版本**：\`${OPENWRT_VER}\`（x86_64 MBR / Hyper-V Generation 1）
+          - **ClashForge 版本**：\`${CLASHFORGE_VER}\`（提交 \`${CLASHFORGE_SHORT_SHA}\`，内置 PR #209 Claude Cage 模式与最新 Web UI）
+          - **Mihomo 内核**：\`${MIHOMO_VER}\`（已预置 GeoIP / GeoSite / Country.mmdb）
+          - **预装内核模块与组件**：\`${INCLUDED_PACKAGES}\`
+          - **镜像文件**：\`${VHDX_FILE}\`（\`${VHDX_SIZE_BYTES}\` bytes）
+          - **SHA256**：\`${VHDX_SHA256}\`
+          - **构建时间（UTC）**：\`${BUILT_AT}\`
+
+          ### 在线可视化定制一键启动包（推荐）
+
+          访问 **[ClashForge Hyper-V 定制器](https://wujun4code.github.io/clashforge/hyperv/)** — 订阅地址 100% 留在本地浏览器，0 字节上传，0.1 秒生成 \`Start-ClashForge-HyperV.ps1\`（防宿主机断网、自动灌入订阅、支持 Cage OS 虚拟机隔离实验）。
+
+          ### 双下载源
+
+          - **GitHub 直链**：${GH_VHDX_URL}
+          - **国内 CDN 镜像**：${R2_VHDX_URL}
+          EOF
+          sed -i 's/^          //' /tmp/hyperv-release-notes.md
+
+          if gh release view "${ROLLING_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            # Remove stale VHDX/SHA256 assets from older OpenWrt versions
+            OLD_ASSETS=$(gh release view "${ROLLING_TAG}" --repo "${{ github.repository }}" \
+              --json assets --jq '.assets[].name')
+            for asset in $OLD_ASSETS; do
+              case "$asset" in
+                clashforge-openwrt-*-hyperv.vhdx|clashforge-openwrt-*-hyperv.vhdx.sha256)
+                  if [ "$asset" != "${VHDX_FILE}" ] && [ "$asset" != "${VHDX_FILE}.sha256" ]; then
+                    echo "Removing stale asset: $asset"
+                    gh release delete-asset "${ROLLING_TAG}" "$asset" --repo "${{ github.repository }}" --yes || true
+                  fi
+                  ;;
+              esac
+            done
+
+            gh release upload "${ROLLING_TAG}" \
+              "/tmp/${VHDX_FILE}" \
+              "/tmp/${VHDX_FILE}.sha256" \
+              "/tmp/hyperv-latest.json" \
+              "scripts/clashforgectl.ps1" \
+              --repo "${{ github.repository }}" \
+              --clobber
+
+            gh release edit "${ROLLING_TAG}" \
+              --repo "${{ github.repository }}" \
+              --title "ClashForge Hyper-V Router (OpenWrt ${OPENWRT_VER} / ${CLASHFORGE_SHORT_SHA})" \
+              --notes-file /tmp/hyperv-release-notes.md \
+              --latest=false
+          else
+            gh release create "${ROLLING_TAG}" \
+              "/tmp/${VHDX_FILE}" \
+              "/tmp/${VHDX_FILE}.sha256" \
+              "/tmp/hyperv-latest.json" \
+              "scripts/clashforgectl.ps1" \
+              --repo "${{ github.repository }}" \
+              --title "ClashForge Hyper-V Router (OpenWrt ${OPENWRT_VER} / ${CLASHFORGE_SHORT_SHA})" \
+              --notes-file /tmp/hyperv-release-notes.md \
+              --latest=false
+          fi
+
+      # ── 11. Attach to versioned GitHub Release (when triggered by release) ─
       - name: Attach to GitHub Release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
@@ -316,6 +519,7 @@ jobs:
           files: |
             /tmp/clashforge-openwrt-*.vhdx
             /tmp/clashforge-openwrt-*.sha256
+            /tmp/hyperv-latest.json
             scripts/clashforgectl.ps1
           append_body: true
           body: |
@@ -324,38 +528,7 @@ jobs:
 
             ### 🖥️ Hyper-V 虚拟路由器镜像
 
-            基于 OpenWrt ${{ env.OPENWRT_VER }} x86_64，已预装 ClashForge + mihomo。
+            基于 OpenWrt ${{ env.OPENWRT_VER }} x86_64，已预装 ClashForge + mihomo + 完整透明代理/TUN/Cage 内核模块（`kmod-nft-tproxy`、`kmod-nft-socket`、`kmod-tun`、`ip-full`、`ca-bundle`、`curl`、`nftables`、`luci`）。
 
-            **一键部署（Windows PowerShell，需管理员权限）：**
-            ```powershell
-            # 从 CDN 下载管理脚本（国内直连）
-            Invoke-WebRequest -Uri 'https://dl.wei1xuan.com/clashforgectl.ps1' -OutFile "$env:TEMP\clashforgectl.ps1"
-            # 直接运行（会自动检测 PS 版本、弹 UAC 提权、下载 VHDX、创建 VM）
-            & "$env:TEMP\clashforgectl.ps1" hyperv -SubscriptionURL 'https://your-sub-url/...'
-            ```
-
-            或使用已下载的 VHDX：
-            ```powershell
-            .\clashforgectl.ps1 hyperv -VHDXPath C:\VMs\clashforge-openwrt-${{ env.OPENWRT_VER }}-hyperv.vhdx -SubscriptionURL '...'
-            ```
-
-            **VM 网络规划：**
-            | 接口 | Hyper-V 交换机 | IP |
-            |------|--------------|-----|
-            | WAN (eth0) | Default Switch | DHCP（自动获取互联网） |
-            | LAN (eth1) | ClashForge-LAN | `192.168.77.1` |
-            | Windows 主机 | ClashForge-LAN | DHCP（OpenWrt dnsmasq 分配） |
-
-            **部署后访问：**
-            - Web UI：`http://192.168.77.1:7777`
-            - HTTP 代理：`192.168.77.1:17890`
-            - SOCKS5 代理：`192.168.77.1:17891`
-            - Mixed 代理：`192.168.77.1:17893`
-
-            > **网络受限时下载 VHDX：**
-            > ```powershell
-            > # 使用 GitHub 镜像代理
-            > .\clashforgectl.ps1 hyperv -GithubMirror 'https://ghproxy.net/' -SubscriptionURL '...'
-            > # 或直接指定 CDN 地址（绕过 GitHub）
-            > .\clashforgectl.ps1 hyperv -VHDXUrl 'https://dl.wei1xuan.com/clashforge-openwrt-${{ env.OPENWRT_VER }}-hyperv.vhdx' -SubscriptionURL '...'
-            > ```
+            推荐使用在线可视化定制器生成本地一键启动包（零上传订阅地址）：
+            **https://wujun4code.github.io/clashforge/hyperv/**

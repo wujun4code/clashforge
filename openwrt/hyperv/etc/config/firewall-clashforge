@@ -11,3 +11,24 @@ config rule
 	option dest_port '17890 17891 17893'
 	option proto 'tcp'
 	option target 'ACCEPT'
+
+config rule
+	option name 'Allow-ClashForge-Cage-DNS'
+	option src 'lan'
+	option dest_port '1054'
+	option proto 'tcp udp'
+	option target 'ACCEPT'
+
+config rule
+	option name 'Allow-ClashForge-LAN-Admin'
+	option src 'lan'
+	option dest_port '22 80'
+	option proto 'tcp'
+	option target 'ACCEPT'
+
+config rule
+	option name 'Allow-ClashForge-LAN-DNS'
+	option src 'lan'
+	option dest_port '53'
+	option proto 'tcp udp'
+	option target 'ACCEPT'

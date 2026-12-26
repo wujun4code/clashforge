@@ -1,0 +1,69 @@
+[core]
+binary = "/usr/bin/mihomo-clashforge"
+runtime_dir = "/var/run/metaclash"
+data_dir = "/etc/metaclash"
+geoip_path = "/usr/share/metaclash/country.mmdb"
+geosite_path = "/usr/share/metaclash/GeoSite.dat"
+max_restarts = 3
+auto_start_core = false
+
+[ports]
+http = 17890
+socks = 17891
+mixed = 17893
+redir = 17892
+tproxy = 17895
+dns = 17874
+cage_dns = 1054
+mihomo_api = 19090
+ui = 7777
+
+[network]
+# Safe cold-boot default before subscription is imported; Start-ClashForge-HyperV.ps1
+# or the Setup Wizard switches this to tproxy/tun and enables apply_on_start.
+mode = "none"
+firewall_backend = "auto"
+apply_on_start = false
+bypass_lan = true
+bypass_china = true
+ipv6 = false
+bypass_cidr = []
+wan_interface = "eth0"
+drop_quic = true
+
+[network.tun]
+stack = "mixed"
+dns_hijack = ["any:53"]
+auto_route = true
+auto_detect_interface = true
+mtu = 1500
+
+[dns]
+enable = true
+mode = "fake-ip"
+strategy = "split"
+nameservers = ["223.5.5.5", "119.29.29.29"]
+fallback = ["tls://8.8.4.4", "tls://1.1.1.1", "https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query"]
+doh = ["https://doh.pub/dns-query"]
+fake_ip_filter = ["+.lan", "+.local", "time.*.com", "ntp.*.com", "+.ntp.org", "+.qq.com", "+.qpic.cn", "+.qlogo.cn", "+.myqcloud.com", "+.qcloud.com", "+.tencent.com", "+.wechat.com", "+.weixin.com", "+.tencentcs.com", "+.gtimg.com", "+.weiyun.com", "+.taobao.com", "+.tmall.com", "+.alipay.com", "+.aliyun.com", "+.alibaba.com", "+.alicdn.com", "+.baidu.com", "+.bdstatic.com", "+.bytedance.com", "+.douyin.com", "+.ixigua.com"]
+dnsmasq_mode = "none"
+apply_on_start = false
+
+[update]
+auto_subscription = true
+subscription_interval = "6h"
+auto_geoip = true
+geoip_interval = "168h"
+auto_geosite = true
+geosite_interval = "168h"
+geoip_url = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
+geosite_url = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+
+[security]
+api_secret = ""
+allow_lan = true
+
+[log]
+level = "info"
+file = ""
+max_size_mb = 10

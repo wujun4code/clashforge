@@ -13,6 +13,9 @@ hero:
       text: 30 分钟跑通
       link: /guide/quick-start
     - theme: alt
+      text: Hyper-V 虚拟路由器
+      link: /hyperv/
+    - theme: alt
       text: 功能模块
       link: /guide/features
     - theme: alt
