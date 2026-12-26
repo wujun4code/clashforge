@@ -150,11 +150,12 @@ const routeTable = "100"
 const fwMarkOutput = "0x1a4"
 const routeTableOutput = "101"
 
-// Exported for use in API stop-flow SSE messages.
+// Exported for use in API stop-flow SSE messages and Cage DNS handoff.
 const FWMark = fwMark
 const RouteTable = routeTable
 const FWMarkOutput = fwMarkOutput
 const RouteTableOutput = routeTableOutput
+const CageDNSMark = "0x1a5"
 
 // defaultFakeIPRange is the historical Clash/Mihomo fake-ip-range, used as a
 // fallback when the caller doesn't know the actually-configured range (e.g.
@@ -235,6 +236,7 @@ table inet metaclash {
     chain tproxy_prerouting {
         type filter hook prerouting priority mangle; policy accept;
         meta mark {{ .FWMark }} return
+        meta mark 0x1a5 return
         # Skip router-originated traffic UNLESS it was re-routed by tproxy_output
         # (those packets carry {{ .FWMarkOutput }} and must be tproxied, not skipped).
         fib saddr type local meta mark != {{ .FWMarkOutput }} return

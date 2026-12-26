@@ -34,6 +34,9 @@ func handleSetupStop(deps Dependencies) http.HandlerFunc {
 			emit(launchEvent{Type: "done", Success: false, Error: err.Error()})
 		}
 		emit(launchEvent{Type: "step", Step: "dns-restore", Status: "running", Message: "先恢复 dnsmasq，再清理透明代理及 TUN 专用规则"})
+		if deps.CageManager != nil {
+			deps.CageManager.OnCoreStoppingOrCrashed("用户停止代理核心，Cage 设备切回 Fail-Closed")
+		}
 		if _, err := releaseAllTakeover(deps); err != nil {
 			fail("dns-restore", err)
 			return

@@ -48,6 +48,9 @@ func handleCoreStart(deps Dependencies) http.HandlerFunc {
 
 func handleCoreStop(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.CageManager != nil {
+			deps.CageManager.OnCoreStoppingOrCrashed("mihomo 内核已停止，Cage 设备保持 Fail-Closed")
+		}
 		// Restore DNS and release owned rules before stopping the core. This
 		// is availability-first ordering, not an end-to-end no-blackout proof.
 		if _, err := releaseAllTakeover(deps); err != nil {
@@ -118,6 +121,11 @@ func applyConfiguredStartupTakeover(deps Dependencies) ([]string, []string) {
 			return applied, []string{fmt.Sprintf("DNS 入口接管失败: %v", err)}
 		}
 		applied = append(applied, "dns_entry")
+	}
+	if deps.CageManager != nil {
+		if res, err := deps.CageManager.SyncRuntime(context.Background(), true); err == nil && len(config.EnabledCageDevices(res.Devices)) > 0 {
+			applied = append(applied, "cage_isolation")
+		}
 	}
 	return applied, nil
 }

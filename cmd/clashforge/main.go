@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/wujun4code/clashforge/internal/api"
+	"github.com/wujun4code/clashforge/internal/cage"
 	"github.com/wujun4code/clashforge/internal/config"
 	"github.com/wujun4code/clashforge/internal/core"
 	"github.com/wujun4code/clashforge/internal/daemon"
@@ -134,7 +135,15 @@ func main() {
 	dnsMode := dns.DnsmasqMode(cfg.DNS.DnsmasqMode)
 	nfManager := netfilter.NewManager(startupNetfilterConfig(cfg, coreManager))
 
-	recoveryMu := installStartupWatchdog(cfg, subManager, coreManager, nfManager)
+	// Cage Mode manager (isolated DNS Gate :1054, OpenWrt static DHCP, nftables, EgressGate)
+	cageManager := cage.NewManager(cage.ManagerOptions{
+		Config: cfg,
+		CoreReady: func() bool {
+			return coreManager.Status().Ready
+		},
+	})
+
+	recoveryMu := installStartupWatchdog(cfg, subManager, coreManager, nfManager, cageManager)
 
 	recoveryMu.Lock()
 	coreStarted := false
@@ -160,6 +169,16 @@ func main() {
 
 	logStartupHealth(*cfgPath, cfg, coreManager, nfManager, dnsManaged, coreStarted, dnsMode, subManager)
 	recoveryMu.Unlock()
+
+	if err := cageManager.Start(context.Background()); err != nil {
+		log.Warn().Err(err).Msg("start cage manager failed")
+	} else if coreStarted && len(config.EnabledCageDevices(cageManager.ListDevices())) > 0 {
+		go func() {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, _ = cageManager.TriggerCheck(checkCtx, "")
+		}()
+	}
 
 	// SSE broker
 	sseBroker := api.NewSSEBroker()
@@ -218,6 +237,7 @@ func main() {
 		GeoDataManager:   geoManager,
 		QuickStartStore:  quickStartStore,
 		SelfUpdater:      selfUpdater,
+		CageManager:      cageManager,
 	}
 	// HTTP server
 	router := api.NewRouter(deps)
@@ -241,6 +261,10 @@ func main() {
 	log.Info().Str("signal", sig.String()).Msg("shutdown requested")
 
 	sched.Stop()
+	cageManager.OnCoreStoppingOrCrashed("ClashForge 正在退出")
+	if err := cageManager.Stop(); err != nil {
+		log.Warn().Err(err).Msg("stop cage manager")
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

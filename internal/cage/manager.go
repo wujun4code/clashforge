@@ -1,0 +1,366 @@
+package cage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog/log"
+	"github.com/wujun4code/clashforge/internal/config"
+	"github.com/wujun4code/clashforge/internal/netfilter"
+)
+
+// ManagerOptions configures the unified Cage Mode runtime manager.
+type ManagerOptions struct {
+	Config    *config.MetaclashConfig
+	CoreReady func() bool
+	DHCP      *DHCPManager
+	Firewall  *netfilter.CageNftables
+}
+
+// SyncResult summarizes the outcome of syncing Cage Mode across DHCP, DNS Gate,
+// nftables, and EgressGate.
+type SyncResult struct {
+	Devices         []config.CageDevice `json:"devices"`
+	DHCPApplied     bool                `json:"dhcp_applied"`
+	DHCPWarning     string              `json:"dhcp_warning,omitempty"`
+	FirewallApplied bool                `json:"firewall_applied"`
+	FirewallWarning string              `json:"firewall_warning,omitempty"`
+	DNSGateRunning  bool                `json:"dns_gate_running"`
+	DNSGateListen   string              `json:"dns_gate_listen,omitempty"`
+	DNSGateWarning  string              `json:"dns_gate_warning,omitempty"`
+}
+
+// Manager coordinates Cage device persistence, OpenWrt static DHCP locks,
+// independent Cage DNS Gate (:1054), nftables hard isolation, and the
+// EgressGate fail-closed state machine.
+type Manager struct {
+	mu       sync.RWMutex
+	cfg      *config.MetaclashConfig
+	dhcp     *DHCPManager
+	firewall *netfilter.CageNftables
+	dnsGate  *DNSGate
+	gate     *EgressGate
+	devices  []config.CageDevice
+	started  bool
+}
+
+// NewManager initializes a Cage Manager and loads persisted Cage devices.
+func NewManager(opts ManagerOptions) *Manager {
+	dhcpMgr := opts.DHCP
+	if dhcpMgr == nil {
+		dhcpMgr = NewDHCPManager(nil)
+	}
+	fw := opts.Firewall
+	if fw == nil {
+		fw = netfilter.NewCageNftables(nil)
+	}
+
+	m := &Manager{
+		cfg:      opts.Config,
+		dhcp:     dhcpMgr,
+		firewall: fw,
+		devices:  []config.CageDevice{},
+	}
+
+	cageDNSPort := config.DefaultCageDNSPort
+	if opts.Config != nil {
+		cageDNSPort = opts.Config.Ports.EffectiveCageDNS()
+	}
+
+	m.dnsGate = NewDNSGate(DNSGateConfig{
+		ListenAddr:      fmt.Sprintf("0.0.0.0:%d", cageDNSPort),
+		EnforceGateOpen: true,
+		IsGateOpen: func(deviceID string) bool {
+			return m.gate != nil && m.gate.IsOpen(deviceID)
+		},
+	})
+
+	m.gate = NewEgressGate(EgressGateConfig{
+		CoreReady: opts.CoreReady,
+		FirewallReady: func() bool {
+			return m.firewall.IsApplied()
+		},
+		ExchangeDNS: func(ctx context.Context, d config.CageDevice, wireQuery []byte) ([]byte, error) {
+			return m.dnsGate.ExchangeDNS(ctx, d, wireQuery)
+		},
+		OnStateChange: func(openIPs []string) {
+			if err := m.firewall.UpdateOpenVMs(openIPs); err != nil {
+				log.Warn().Err(err).Msg("cage: 更新 nftables @cage_vms_open 失败")
+			}
+			m.persistGateStatuses()
+		},
+	})
+
+	if opts.Config != nil {
+		if loaded, err := config.LoadCageDevices(config.CageDevicesPath(opts.Config.Core.DataDir)); err == nil {
+			m.devices = loaded
+			m.dnsGate.UpdateDevices(loaded)
+			m.gate.SyncDevices(loaded)
+		} else {
+			log.Warn().Err(err).Msg("cage: 加载持久化 Cage 设备失败")
+		}
+	}
+
+	return m
+}
+
+// Start starts the background EgressGate lease monitor and, if enabled Cage
+// devices exist, starts Cage DNS Gate and applies fail-closed firewall rules.
+func (m *Manager) Start(ctx context.Context) error {
+	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return nil
+	}
+	m.started = true
+	m.mu.Unlock()
+
+	m.gate.Start(ctx)
+	_, err := m.SyncRuntime(ctx, false)
+	return err
+}
+
+// Stop stops background loops and the Cage DNS Gate listener.
+// Note: Stopping ClashForge cleanly optionally keeps or cleans firewall via explicit Cleanup.
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	m.started = false
+	m.mu.Unlock()
+
+	m.gate.Stop()
+	return m.dnsGate.Stop()
+}
+
+// OnCoreStoppingOrCrashed immediately closes all EgressGates (fail-closed)
+// while keeping `table inet clashforge_cage` active so VMs cannot leak via WAN!
+func (m *Manager) OnCoreStoppingOrCrashed(reason string) {
+	m.gate.CloseAll(reason)
+}
+
+// ListDevices returns all Cage devices enriched with live EgressGate state.
+func (m *Manager) ListDevices() []config.CageDevice {
+	m.mu.RLock()
+	devices := append([]config.CageDevice(nil), m.devices...)
+	m.mu.RUnlock()
+
+	return m.enrichWithGateState(devices)
+}
+
+// Statuses returns live EgressGate statuses for all Cage devices.
+func (m *Manager) Statuses() []GateDeviceStatus {
+	return m.gate.Statuses()
+}
+
+// DNSGateStats returns live metrics for Cage DNS Gate.
+func (m *Manager) DNSGateStats() DNSGateStats {
+	return m.dnsGate.Stats()
+}
+
+// FirewallApplied reports whether `table inet clashforge_cage` is active.
+func (m *Manager) FirewallApplied() bool {
+	return m.firewall.IsApplied()
+}
+
+// ReplaceDevices validates, persists, and synchronizes a full Cage device list
+// across OpenWrt static DHCP, Cage DNS Gate, nftables, and EgressGate.
+func (m *Manager) ReplaceDevices(ctx context.Context, devices []config.CageDevice) (SyncResult, error) {
+	normalized, err := config.NormalizeCageDevices(devices)
+	if err != nil {
+		return SyncResult{}, err
+	}
+
+	// Preserve CreatedAt from existing records when updating by ID or IP.
+	m.mu.RLock()
+	prevByID := map[string]config.CageDevice{}
+	for _, old := range m.devices {
+		prevByID[old.ID] = old
+	}
+	m.mu.RUnlock()
+
+	now := time.Now().UTC()
+	for i := range normalized {
+		if old, ok := prevByID[normalized[i].ID]; ok {
+			if !old.CreatedAt.IsZero() {
+				normalized[i].CreatedAt = old.CreatedAt
+			}
+			normalized[i].UpdatedAt = now
+		}
+		// Any update resets gate_state to closed until verified.
+		normalized[i].GateState = config.CageGateClosed
+	}
+
+	m.mu.Lock()
+	m.devices = normalized
+	dataDir := ""
+	if m.cfg != nil {
+		dataDir = m.cfg.Core.DataDir
+	}
+	m.mu.Unlock()
+
+	if dataDir != "" {
+		if err := config.SaveCageDevices(config.CageDevicesPath(dataDir), normalized); err != nil {
+			return SyncResult{}, err
+		}
+	}
+
+	return m.SyncRuntime(ctx, true)
+}
+
+// SyncRuntime reconciles OpenWrt static DHCP, Cage DNS Gate, nftables, and
+// EgressGate with the currently persisted Cage device list.
+func (m *Manager) SyncRuntime(ctx context.Context, triggerCheck bool) (SyncResult, error) {
+	m.mu.RLock()
+	devices := append([]config.CageDevice(nil), m.devices...)
+	cfg := m.cfg
+	m.mu.RUnlock()
+
+	res := SyncResult{}
+	enabled := config.EnabledCageDevices(devices)
+
+	// 1. Sync OpenWrt static DHCP locks (graceful warning on non-OpenWrt hosts).
+	dhcpMap, dhcpErr := m.dhcp.SyncStaticLeases(ctx, devices)
+	if dhcpErr != nil {
+		if errors.Is(dhcpErr, ErrUCINotAvailable) {
+			res.DHCPWarning = "非 OpenWrt 环境（未找到 uci），已跳过静态 DHCP 锁定"
+		} else {
+			res.DHCPWarning = fmt.Sprintf("静态 DHCP 锁定同步失败: %v", dhcpErr)
+			log.Warn().Err(dhcpErr).Msg("cage: 静态 DHCP 锁定同步失败")
+		}
+	} else {
+		res.DHCPApplied = true
+		m.mu.Lock()
+		for i := range m.devices {
+			m.devices[i].StaticDHCPLocked = dhcpMap[m.devices[i].ID]
+		}
+		devices = append([]config.CageDevice(nil), m.devices...)
+		m.mu.Unlock()
+		if cfg != nil {
+			_ = config.SaveCageDevices(config.CageDevicesPath(cfg.Core.DataDir), devices)
+		}
+	}
+
+	// 2. Sync Cage DNS Gate routing table & listener lifecycle.
+	m.dnsGate.UpdateDevices(devices)
+	if len(enabled) > 0 {
+		if err := m.dnsGate.Start(context.Background()); err != nil {
+			res.DNSGateWarning = fmt.Sprintf("Cage DNS Gate 启动失败: %v", err)
+			log.Error().Err(err).Msg("cage: Cage DNS Gate 启动失败")
+		}
+	} else {
+		_ = m.dnsGate.Stop()
+	}
+	stats := m.dnsGate.Stats()
+	res.DNSGateRunning = stats.Running
+	res.DNSGateListen = stats.ListenAddr
+
+	// 3. Sync EgressGate tracked devices (resets changed devices to closed).
+	m.gate.SyncDevices(devices)
+
+	// 4. Sync nftables `table inet clashforge_cage`.
+	if len(enabled) == 0 {
+		if err := m.firewall.Cleanup(); err != nil {
+			res.FirewallWarning = fmt.Sprintf("清理 Cage nftables 失败: %v", err)
+		}
+		res.FirewallApplied = false
+	} else {
+		allIPs := make([]string, 0, len(enabled))
+		allMACs := make([]string, 0, len(enabled))
+		for _, d := range enabled {
+			allIPs = append(allIPs, d.IP)
+			if strings.TrimSpace(d.MAC) != "" {
+				allMACs = append(allMACs, d.MAC)
+			}
+		}
+		nftCfg := netfilter.CageNftablesConfig{
+			CageDNSPort: config.DefaultCageDNSPort,
+			AllVMIPs:    allIPs,
+			OpenVMIPs:   m.gate.OpenIPs(),
+			AllVMMACs:   allMACs,
+		}
+		if cfg != nil {
+			nftCfg.CageDNSPort = cfg.Ports.EffectiveCageDNS()
+			nftCfg.SharedDNSPort = cfg.Ports.DNS
+			nftCfg.UIPort = cfg.Ports.UI
+			nftCfg.MihomoAPIPort = cfg.Ports.MihomoAPI
+			nftCfg.WANInterface = cfg.Network.WANInterface
+			nftCfg.Mode = cfg.Network.Mode
+			nftCfg.TunDevice = cfg.Network.TUN.Device
+		}
+		if err := m.firewall.Apply(nftCfg); err != nil {
+			res.FirewallWarning = fmt.Sprintf("Cage nftables 规则应用失败: %v", err)
+			log.Warn().Err(err).Msg("cage: nftables 规则应用失败（非 OpenWrt 环境可忽略）")
+		} else {
+			res.FirewallApplied = true
+		}
+	}
+
+	// 5. Optionally trigger immediate EgressGate self-check in background.
+	if triggerCheck && len(enabled) > 0 {
+		go func() {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			m.gate.CheckAll(checkCtx)
+		}()
+	}
+
+	res.Devices = m.ListDevices()
+	return res, nil
+}
+
+// TriggerCheck executes an immediate EgressGate self-check for one device (if deviceID != "")
+// or all enabled Cage devices (if deviceID == "").
+func (m *Manager) TriggerCheck(ctx context.Context, deviceID string) ([]GateDeviceStatus, error) {
+	id := strings.TrimSpace(deviceID)
+	if id != "" {
+		st, err := m.gate.CheckDevice(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		m.persistGateStatuses()
+		return []GateDeviceStatus{st}, nil
+	}
+	statuses := m.gate.CheckAll(ctx)
+	m.persistGateStatuses()
+	return statuses, nil
+}
+
+// CleanupFirewall removes `table inet clashforge_cage` (only called on explicit full reset/disable).
+func (m *Manager) CleanupFirewall() error {
+	return m.firewall.Cleanup()
+}
+
+func (m *Manager) enrichWithGateState(devices []config.CageDevice) []config.CageDevice {
+	statuses := m.gate.Statuses()
+	byID := make(map[string]GateDeviceStatus, len(statuses))
+	for _, st := range statuses {
+		byID[st.DeviceID] = st
+	}
+	for i := range devices {
+		if st, ok := byID[devices[i].ID]; ok {
+			devices[i].GateState = st.State
+			devices[i].ExitIP = st.ExitIP
+			devices[i].ExitCountry = st.ExitCountry
+			devices[i].LastCheckAt = st.CheckedAt
+			devices[i].LastCheckError = st.LastError
+		}
+	}
+	return devices
+}
+
+func (m *Manager) persistGateStatuses() {
+	m.mu.Lock()
+	if m.cfg == nil || len(m.devices) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	updated := m.enrichWithGateState(append([]config.CageDevice(nil), m.devices...))
+	m.devices = updated
+	path := config.CageDevicesPath(m.cfg.Core.DataDir)
+	m.mu.Unlock()
+
+	_ = config.SaveCageDevices(path, updated)
+}

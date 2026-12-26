@@ -782,6 +782,40 @@ func handleCoreApply(deps Dependencies) http.HandlerFunc {
 			emitStep("dns-takeover", "skip", fmt.Sprintf("DNS 接管已跳过 (%s)", reason), "")
 		}
 
+		// ── Step 8: Cage Mode isolation sync ─────────────────────────────────
+		if deps.CageManager != nil {
+			enabledCage := config.EnabledCageDevices(deps.CageManager.ListDevices())
+			if len(enabledCage) > 0 {
+				emitStep("cage-sync", "running",
+					fmt.Sprintf("正在同步 %d 台 Cage 设备的静态 DHCP、独立 DNS Gate (:%d)、nftables 隔离与 EgressGate 自检…",
+						len(enabledCage), deps.Config.Ports.EffectiveCageDNS()), "")
+				syncRes, syncErr := deps.CageManager.SyncRuntime(r.Context(), true)
+				if syncErr != nil {
+					emitStep("cage-sync", "warn", "Cage 模式联动部分异常（设备默认保持 Fail-Closed）", syncErr.Error())
+				} else {
+					var notes []string
+					if syncRes.DHCPApplied {
+						notes = append(notes, "静态 DHCP 已锁定")
+					} else if syncRes.DHCPWarning != "" {
+						notes = append(notes, syncRes.DHCPWarning)
+					}
+					if syncRes.DNSGateRunning {
+						notes = append(notes, "DNS Gate "+syncRes.DNSGateListen)
+					} else if syncRes.DNSGateWarning != "" {
+						notes = append(notes, syncRes.DNSGateWarning)
+					}
+					if syncRes.FirewallApplied {
+						notes = append(notes, "nftables Fail-Closed 已生效")
+					} else if syncRes.FirewallWarning != "" {
+						notes = append(notes, syncRes.FirewallWarning)
+					}
+					emitStep("cage-sync", "ok",
+						fmt.Sprintf("Cage 模式隔离已联动 ✓（%d 台设备已触发 EgressGate 自检）", len(enabledCage)),
+						strings.Join(notes, " | "))
+				}
+			}
+		}
+
 		emitDone(true, "")
 	}
 }

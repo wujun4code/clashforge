@@ -42,6 +42,7 @@ import {
   updateRuleSet,
   uploadPublishConfig,
   verifyAndSavePublishWorker,
+  type CageDevice,
   type CloudflareZone,
   type PublishNode,
   type PublishRecord,
@@ -51,6 +52,7 @@ import {
   type RuleSet,
 } from '../api/client'
 import { EmptyState, InlineNotice, ModalShell, PageHeader, SectionCard, SegmentedTabs } from '../components/ui'
+import { CageStatusSection, PublishCageSection } from '../components/CageModePanel'
 import {
   CFGate,
   type CFConfig,
@@ -1265,12 +1267,12 @@ function sanitizeRuleSetKeyJS(name: string): string {
   return key || 'ruleset'
 }
 
-type AnnotatedLine = { text: string; tag: 'rule' | 'provider' | null; ruleSetName?: string }
+type AnnotatedLine = { text: string; tag: 'rule' | 'provider' | 'cage' | null; ruleSetName?: string }
 
-function annotateYamlLines(content: string, ruleSets: RuleSet[], selectedIDs: string[]): AnnotatedLine[] {
+function annotateYamlLines(content: string, ruleSets: RuleSet[], selectedIDs: string[], hasCage = false): AnnotatedLine[] {
   if (!content) return []
   const selected = ruleSets.filter((rs) => selectedIDs.includes(rs.id))
-  if (selected.length === 0) return content.split('\n').map((text) => ({ text, tag: null }))
+  if (selected.length === 0 && !hasCage) return content.split('\n').map((text) => ({ text, tag: null }))
 
   const keyToName: Record<string, string> = {}
   for (const rs of selected) keyToName[sanitizeRuleSetKeyJS(rs.name)] = rs.name
@@ -1282,6 +1284,12 @@ function annotateYamlLines(content: string, ruleSets: RuleSet[], selectedIDs: st
 
   for (const line of lines) {
     const trimmed = line.trim()
+
+    if (hasCage && (trimmed.includes('🔒 Cage-') || trimmed.includes('cage-egress-') || (trimmed.startsWith('- AND,((SRC-IP-CIDR,') && trimmed.endsWith(',REJECT-DROP')))) {
+      result.push({ text: line, tag: 'cage', ruleSetName: 'Cage 隔离' })
+      providerBlockLeft = 0
+      continue
+    }
 
     // Injected RULE-SET rules in the rules: section
     const ruleKey = Object.keys(keyToName).find((k) => trimmed.startsWith(`- RULE-SET,${k},`))
@@ -1333,20 +1341,26 @@ function AnnotatedYamlView({
             key={i}
             className={[
               'flex items-baseline gap-1.5 rounded px-1',
-              line.tag === 'rule' ? 'bg-emerald-500/15' : line.tag === 'provider' ? 'bg-amber-500/10' : '',
+              line.tag === 'cage'
+                ? 'bg-violet-500/15'
+                : line.tag === 'rule' ? 'bg-emerald-500/15' : line.tag === 'provider' ? 'bg-amber-500/10' : '',
             ].join(' ')}
           >
             <span className="w-7 shrink-0 select-none text-right text-white/20">{i + 1}</span>
             <span className={[
               'flex-1 whitespace-pre',
-              line.tag === 'rule' ? 'text-emerald-300' : line.tag === 'provider' ? 'text-amber-200/80' : 'text-slate-300',
+              line.tag === 'cage'
+                ? 'text-violet-200'
+                : line.tag === 'rule' ? 'text-emerald-300' : line.tag === 'provider' ? 'text-amber-200/80' : 'text-slate-300',
             ].join(' ')}>
               {line.text || ' '}
             </span>
             {showBadge && (
               <span className={[
                 'shrink-0 rounded px-1.5 py-px text-[9px] font-bold uppercase tracking-wide',
-                line.tag === 'rule' ? 'bg-emerald-500/25 text-emerald-300' : 'bg-amber-500/20 text-amber-300',
+                line.tag === 'cage'
+                  ? 'bg-violet-500/30 text-violet-200'
+                  : line.tag === 'rule' ? 'bg-emerald-500/25 text-emerald-300' : 'bg-amber-500/20 text-amber-300',
               ].join(' ')}>
                 {line.ruleSetName}
               </span>
@@ -1387,6 +1401,16 @@ function PublishWizardModal({
 
   const [selectedNodes, setSelectedNodes] = useState<string[]>(() => nodes.slice(0, 3).map((n) => n.id))
   const [selectedRuleSetIDs, setSelectedRuleSetIDs] = useState<string[]>([])
+  const [cageDevices, setCageDevices] = useState<CageDevice[]>([])
+
+  const selectedNodeObjects = useMemo(
+    () => nodes.filter((n) => selectedNodes.includes(n.id)),
+    [nodes, selectedNodes],
+  )
+  const enabledCageDevices = useMemo(
+    () => cageDevices.filter((d) => d.enabled && d.ip.trim() !== '' && d.locked_proxy.trim() !== ''),
+    [cageDevices],
+  )
 
   const [workerConfigs, setWorkerConfigs] = useState(initialWorkerConfigs)
   const [selectedWorkerConfigID, setSelectedWorkerConfigID] = useState(initialWorkerConfigs[0]?.id ?? '')
@@ -1422,6 +1446,7 @@ function PublishWizardModal({
         template_id: templateMode === 'builtin' ? templateID : undefined,
         template_content: templateMode === 'custom' ? templateContent : undefined,
         rule_set_ids: selectedRuleSetIDs.length > 0 ? selectedRuleSetIDs : undefined,
+        cage_devices: step >= 2 && enabledCageDevices.length > 0 ? enabledCageDevices : undefined,
       })
       setPreviewContent(data.content)
     } catch {
@@ -1429,7 +1454,7 @@ function PublishWizardModal({
     } finally {
       setPreviewLoading(false)
     }
-  }, [step, selectedNodes, templateMode, templateID, templateContent, selectedRuleSetIDs])
+  }, [step, selectedNodes, templateMode, templateID, templateContent, selectedRuleSetIDs, enabledCageDevices])
 
   useEffect(() => {
     if (previewTimerRef.current) clearTimeout(previewTimerRef.current)
@@ -1446,6 +1471,11 @@ function PublishWizardModal({
       setNotice({ tone: 'warning', title: '请先选择至少一个节点', text: '回到第二步勾选节点。' })
       return
     }
+    const invalidCage = cageDevices.find((d) => d.enabled && !d.locked_proxy.trim())
+    if (invalidCage) {
+      setNotice({ tone: 'warning', title: 'Cage 设备未选择出口节点', text: `请回到第二步为「${invalidCage.name || invalidCage.ip}」指定一个固定出口节点。` })
+      return
+    }
     setPublishing(true)
     setNotice(null)
     try {
@@ -1458,6 +1488,7 @@ function PublishWizardModal({
         template_id: templateMode === 'builtin' ? templateID : undefined,
         template_content: templateMode === 'custom' ? templateContent : undefined,
         rule_set_ids: selectedRuleSetIDs.length > 0 ? selectedRuleSetIDs : undefined,
+        cage_devices: enabledCageDevices.length > 0 ? enabledCageDevices : undefined,
       })
       setLatestPublish({ access_url: data.access_url, file_name: data.file_name, version: data.version })
       onPublished()
@@ -1676,6 +1707,13 @@ function PublishWizardModal({
                       </div>
                     </div>
                   )}
+
+                  {/* Cage Mode (AI Agent VM strict isolation) */}
+                  <PublishCageSection
+                    selectedNodes={selectedNodeObjects}
+                    cageDevices={cageDevices}
+                    onChange={setCageDevices}
+                  />
                 </div>
               )}
 
@@ -1769,6 +1807,13 @@ function PublishWizardModal({
                       </div>
                     </div>
                   )}
+
+                  {/* Cage Mode (AI Agent VM strict isolation) */}
+                  <PublishCageSection
+                    selectedNodes={selectedNodeObjects}
+                    cageDevices={cageDevices}
+                    onChange={setCageDevices}
+                  />
                 </div>
               )}
             </div>
@@ -1782,6 +1827,12 @@ function PublishWizardModal({
                     <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                       <Sparkles size={10} />
                       {selectedRuleSetIDs.length} 个规则集已注入 — 绿色=规则行，黄色=provider 配置
+                    </span>
+                  )}
+                  {enabledCageDevices.length > 0 && (
+                    <span className="flex items-center gap-1 rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                      <Sparkles size={10} />
+                      {enabledCageDevices.length} 台 Cage VM 顶置规则已注入（紫色高亮）
                     </span>
                   )}
                 </div>
@@ -1800,7 +1851,7 @@ function PublishWizardModal({
                 </p>
               )}
               <AnnotatedYamlView
-                lines={annotateYamlLines(previewContent, ruleSets, selectedRuleSetIDs)}
+                lines={annotateYamlLines(previewContent, ruleSets, selectedRuleSetIDs, enabledCageDevices.length > 0)}
                 loading={previewLoading}
               />
             </div>
@@ -2099,6 +2150,9 @@ export function Publish() {
               {notice.text}
             </InlineNotice>
           )}
+
+          {/* Live Cage Mode status (shown whenever Cage devices are configured) */}
+          <CageStatusSection compactIfEmpty />
 
           {/* ── 已发布的订阅 */}
           <SectionCard

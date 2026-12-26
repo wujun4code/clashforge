@@ -34,8 +34,17 @@ type PortsConfig struct {
 	Redir     int `toml:"redir" json:"redir"`
 	TProxy    int `toml:"tproxy" json:"tproxy"`
 	DNS       int `toml:"dns" json:"dns"`
+	CageDNS   int `toml:"cage_dns" json:"cage_dns"`
 	MihomoAPI int `toml:"mihomo_api" json:"mihomo_api"`
 	UI        int `toml:"ui" json:"ui"`
+}
+
+// EffectiveCageDNS returns the configured Cage DNS Gate port, defaulting to 1054.
+func (p PortsConfig) EffectiveCageDNS() int {
+	if p.CageDNS > 0 && p.CageDNS <= 65535 {
+		return p.CageDNS
+	}
+	return 1054
 }
 
 // TUNConfig holds settings for mihomo's TUN virtual-NIC mode.
@@ -145,7 +154,7 @@ type UpdateConfig struct {
 	// AutoSelfUpdate enables the feature. SelfUpdateTime is "HH:MM" in local time
 	// (default "02:00"). SelfUpdateChannel is "stable" or "preview" (default "stable").
 	AutoSelfUpdate    bool   `toml:"auto_self_update" json:"auto_self_update"`
-	SelfUpdateTime   string `toml:"self_update_time" json:"self_update_time"`
+	SelfUpdateTime    string `toml:"self_update_time" json:"self_update_time"`
 	SelfUpdateChannel string `toml:"self_update_channel" json:"self_update_channel"`
 }
 
@@ -171,7 +180,7 @@ func Default() *MetaclashConfig {
 			MaxRestarts:   3,
 			AutoStartCore: true,
 		},
-		Ports:    PortsConfig{HTTP: 17890, SOCKS: 17891, Mixed: 17893, Redir: 17892, TProxy: 17895, DNS: 17874, MihomoAPI: 19090, UI: 7777},
+		Ports: PortsConfig{HTTP: 17890, SOCKS: 17891, Mixed: 17893, Redir: 17892, TProxy: 17895, DNS: 17874, CageDNS: 1054, MihomoAPI: 19090, UI: 7777},
 		Network: NetworkConfig{
 			Mode: "tproxy", FirewallBackend: "auto", ApplyOnStart: true,
 			BypassLAN: true, BypassChina: true, IPv6: false, BypassCIDR: []string{},

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react'
 
 import { EmptyState, InlineNotice, PageHeader, SectionCard } from '../components/ui'
+import { CageStatusSection } from '../components/CageModePanel'
 import {
   getDeviceGroups,
   getNetworkClients,
@@ -1749,6 +1750,9 @@ export function PerDeviceRules() {
           </div>
         </div>
       </SectionCard>
+
+      {/* Live Cage Mode (AI Agent VM strict isolation) status & one-click self-check */}
+      <CageStatusSection />
 
       {!hasSelectedSource ? (
         <SectionCard

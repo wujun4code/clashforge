@@ -439,6 +439,7 @@ func handlePublishUpload(deps Dependencies) http.HandlerFunc {
 				TemplateID:      req.TemplateID,
 				TemplateContent: req.TemplateContent,
 				RuleSetIDs:      req.RuleSetIDs,
+				CageDevices:     req.CageDevices,
 			}, false)
 			if err != nil {
 				Err(w, http.StatusBadRequest, "PUBLISH_CONTENT_BUILD_FAILED", err.Error())
@@ -491,12 +492,24 @@ func handlePublishUpload(deps Dependencies) http.HandlerFunc {
 			return
 		}
 
-		JSON(w, http.StatusOK, map[string]interface{}{
+		// Sync Cage devices to local router runtime if any were configured in the publish wizard.
+		var cageSync interface{}
+		if len(req.CageDevices) > 0 && deps.CageManager != nil {
+			if res, syncErr := deps.CageManager.ReplaceDevices(r.Context(), req.CageDevices); syncErr == nil {
+				cageSync = res
+			}
+		}
+
+		respBody := map[string]interface{}{
 			"record":     record,
 			"file_name":  fileName,
 			"version":    nextVersion,
 			"access_url": accessURL,
-		})
+		}
+		if cageSync != nil {
+			respBody["cage_sync"] = cageSync
+		}
+		JSON(w, http.StatusOK, respBody)
 	}
 }
 
@@ -717,6 +730,15 @@ func buildPublishMergedYAML(
 			if err != nil {
 				return "", 0, mode, err
 			}
+		}
+	}
+
+	// Inject Cage Mode isolation rules, locked proxy-groups, and loopback listeners
+	// at the very top of rules: (after rule-providers so Cage rules remain above everything).
+	if len(req.CageDevices) > 0 {
+		merged, err = publish.InjectCageDevices(merged, req.CageDevices, true)
+		if err != nil {
+			return "", 0, mode, err
 		}
 	}
 
