@@ -92,3 +92,20 @@ ssh root@<router-ip> '/etc/init.d/clashforge restart'
   - `curl -m 3 http://<router-ip>:7777` / `ssh <router-ip>` / `curl -m 3 http://<lan-other-host>`：全部被防火墙丢弃超时（管理面与内网单向隔离生效）。
   - **从宿主机 SSH / VNC 连入 VM**：正常连通（`ct state established,related` 放行回包）。
   - **真 Fail-Closed 验证**：在 ClashForge 中停止 mihomo 核心后，VM 内 `curl -m 5 https://1.1.1.1` 立即彻底断网（绝不泄漏至直连 WAN），同时家庭其他普通设备可正常恢复直连或按普通策略工作。
+
+---
+
+## 四、CI 排查与附带修复：TUN 模式 `Meta` 网卡初始化竞态
+
+在 PR #209 的 GitHub Actions 中，13/14 项检查全部绿灯，仅 `OpenWrt E2E — Full Lifecycle` 在 `[TUN-02]` 出现偶发失败：
+- `core-start` 返回成功（`PID 11785`）的同一秒内，`applyTUN()` 立即单次调用 `checkTunRoute("Meta")`，返回 `Device "Meta" does not exist.`；
+- 8 秒后 `[TUN-04]` 与 `[TUN-08]` 证实 `Meta` 虚拟网卡与 table `2022` 默认路由均已由 mihomo 正常创建。
+
+**根因分析**：
+- 该问题与 Cage 模式改动无直接因果关系（E2E 未启用 Cage 设备，且 `handler_setup_launch.go` 未被 PR 修改）。
+- 真正根因是原有 `CoreManager.Start()` 仅等待 mihomo HTTP API `/version`（上限 5s），而在 QEMU/低算力 OpenWrt 上 `sing-tun` 创建 `Meta` 网卡与写入路由表 `2022` 可能晚于 API 监听几百毫秒至数秒，原有 `applyTUN()` 仅做一次无重试检查，导致竞态失败。
+
+**修复方案**：
+- 在 `netfilter.Config` 新增 `TunReadyTimeout`（默认 `0` 保持单测零延迟；生产运行时在 `refreshNetfilterManager` 与 `startupNetfilterConfig` 中设为 `10s`）与 `TunPollInterval`（默认 `250ms`）；
+- 在 `applyTUN()` 新增 `waitForTunReady()`，仅对瞬态初始化错误（`does not exist` / `is not UP` / `has no default route via` / `no such network interface` / `has no IPv4 address` / `no managed TCP listener bound to the TUN IPv4 address`）进行有界轮询；对冲突路由、核心退出或注入失败等非瞬态错误依然立即失败返回，不拖慢单测且保留严格 Fail-Fast 语义。
+

@@ -1531,6 +1531,7 @@ func refreshNetfilterManager(deps Dependencies) error {
 		WANInterface:      deps.Config.Network.WANInterface,
 		TunDevice:         deps.Config.Network.TUN.Device,
 		TunRelayOwner:     deps.Core.TUNRelayOwner(deps.Config.Network.TUN.Stack),
+		TunReadyTimeout:   10 * time.Second,
 		FakeIPRange:       config.ReadRuntimeFakeIPRange(deps.Config.Core.RuntimeDir),
 	})
 	if err := deps.Netfilter.Cleanup(); err != nil {

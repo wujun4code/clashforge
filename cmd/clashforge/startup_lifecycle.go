@@ -84,8 +84,9 @@ func startupNetfilterConfig(cfg *config.MetaclashConfig, cm *core.CoreManager) n
 		BypassFakeIP:      shouldBypassFakeIPOnStartup(cfg), BypassCIDR: cfg.Network.BypassCIDR,
 		EnableIPv6: cfg.Network.IPv6, DropQUIC: cfg.Network.DropQUIC,
 		WANInterface: cfg.Network.WANInterface, TunDevice: cfg.Network.TUN.Device,
-		TunRelayOwner: cm.TUNRelayOwner(cfg.Network.TUN.Stack),
-		FakeIPRange:   config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
+		TunRelayOwner:   cm.TUNRelayOwner(cfg.Network.TUN.Stack),
+		TunReadyTimeout: 10 * time.Second,
+		FakeIPRange:     config.ReadRuntimeFakeIPRange(cfg.Core.RuntimeDir),
 	}
 }
 

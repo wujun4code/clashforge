@@ -3,6 +3,8 @@ package netfilter
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 )
@@ -50,6 +52,12 @@ type Config struct {
 	FakeIPRange string
 	// TunRelayOwner returns the supervised core PID for mixed/system TCP. gVisor has no kernel relay.
 	TunRelayOwner func() int
+	// TunReadyTimeout bounds how long applyTUN waits for mihomo's sing-tun
+	// to finish creating the TUN device, table 2022 default route, and local
+	// TCP relay socket after core-start. Zero performs a single immediate check.
+	TunReadyTimeout time.Duration
+	// TunPollInterval controls polling cadence during TunReadyTimeout (defaults to 250ms).
+	TunPollInterval time.Duration
 }
 
 // NewManager creates a Manager and detects the appropriate backend.
@@ -141,15 +149,9 @@ func (m *Manager) applyTUN() error {
 	if err != nil {
 		return err
 	}
-	if err := checkTunRoute(device); err != nil {
+	relay, err := m.waitForTunReady(device)
+	if err != nil {
 		return err
-	}
-	var relay tunRelay
-	if m.cfg.TunRelayOwner != nil {
-		relay, err = discoverRelay(device, m.cfg.TunRelayOwner)
-		if err != nil {
-			return fmt.Errorf("inspect mixed/system TCP relay: %w", err)
-		}
 	}
 	added, err := ensureTunForwardAccept(device)
 	m.tunPendingForward = added
@@ -169,6 +171,64 @@ func (m *Manager) applyTUN() error {
 	m.applied = true
 	log.Warn().Str("device", device).Msg("TUN 补充规则已验证：仅 IPv4/fw4 LAN 转发及所需 TCP 中继；不包含 IPv6 防绕行、guest/自定义 zone、fw4 reload 持久化或端到端流量保证")
 	return nil
+}
+
+// waitForTunReady verifies the TUN device, table 2022 default route, and (when
+// required) sing-tun TCP relay socket. When TunReadyTimeout > 0, transient
+// startup states while mihomo is still initializing sing-tun (device missing,
+// link not yet UP, table 2022 default not yet installed, or TCP relay listener
+// not yet bound) are retried up to TunReadyTimeout. Non-transient conflicts or
+// core exit fail immediately.
+func (m *Manager) waitForTunReady(device string) (tunRelay, error) {
+	return waitForTunReadyLoop(m.cfg.TunReadyTimeout, m.cfg.TunPollInterval, m.cfg.TunRelayOwner, func() (tunRelay, error) {
+		if err := checkTunRoute(device); err != nil {
+			return tunRelay{}, err
+		}
+		if m.cfg.TunRelayOwner != nil {
+			relay, err := discoverRelay(device, m.cfg.TunRelayOwner)
+			if err != nil {
+				return tunRelay{}, fmt.Errorf("inspect mixed/system TCP relay: %w", err)
+			}
+			return relay, nil
+		}
+		return tunRelay{}, nil
+	})
+}
+
+func waitForTunReadyLoop(timeout, pollInterval time.Duration, owner func() int, checkOnce func() (tunRelay, error)) (tunRelay, error) {
+	relay, err := checkOnce()
+	if err == nil || timeout <= 0 || !isTransientTunInitErr(err) {
+		return relay, err
+	}
+
+	if pollInterval <= 0 {
+		pollInterval = 250 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if owner != nil && owner() <= 0 {
+			return tunRelay{}, err
+		}
+		time.Sleep(pollInterval)
+		relay, err = checkOnce()
+		if err == nil || !isTransientTunInitErr(err) {
+			return relay, err
+		}
+	}
+	return relay, err
+}
+
+func isTransientTunInitErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "is not UP") ||
+		strings.Contains(msg, "has no default route via") ||
+		strings.Contains(msg, "no such network interface") ||
+		strings.Contains(msg, "has no IPv4 address") ||
+		strings.Contains(msg, "no managed TCP listener bound to the TUN IPv4 address")
 }
 
 func (m *Manager) rollbackTUN() error {
