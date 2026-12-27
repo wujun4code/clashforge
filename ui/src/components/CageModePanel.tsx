@@ -646,14 +646,14 @@ export function CageStatusSection({ compactIfEmpty = false }: CageStatusSectionP
   }
 
   const handleRemoveDevice = async (id: string) => {
-    if (!confirm('确认移除此设备的 Cage 隔离模式？移除后将同步清理静态 DHCP 绑定与防火墙集合。')) return
+    if (!confirm('确认移除此设备的 Cage 隔离模式？移除后该设备会先断网约 2 分钟以防真实 IP 泄漏，随后恢复普通路由，并清理静态 DHCP 绑定。')) return
     setNotice(null)
     try {
       const next = devices.filter((d) => d.id !== id)
       const res = await updateCageDevices(next)
       setDevices(res.devices ?? next)
       await refresh()
-      setNotice({ tone: 'success', title: '已更新 Cage 设备列表', text: res.warning || '已同步配置与防火墙规则。' })
+      setNotice({ tone: 'success', title: '已更新 Cage 设备列表', text: res.warning || (res.quarantine?.length ? '已同步配置。被移除的设备会断网约 2 分钟，随后恢复普通路由。' : '已同步配置与防火墙规则。') })
     } catch (err) {
       setNotice({
         tone: 'danger',

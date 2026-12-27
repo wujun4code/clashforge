@@ -400,7 +400,15 @@ export interface CageDNSGateStats {
   refused_requests: number
 }
 
+/** An address that just left Cage mode; it has no internet access until release_at. */
+export interface CageQuarantine {
+  ip?: string
+  mac?: string
+  release_at: string
+}
+
 export interface CageDevicesResponse {
+  quarantine?: CageQuarantine[]
   devices: CageDevice[]
   statuses: CageGateDeviceStatus[]
   dns_gate: CageDNSGateStats
@@ -420,6 +428,8 @@ export interface CageSaveResponse {
   dns_gate_warning?: string
   config_generated?: boolean
   core_reloaded?: boolean
+  core_restarted?: boolean
+  quarantine?: CageQuarantine[] | null
   preview_rules?: string[]
   warning?: string
 }

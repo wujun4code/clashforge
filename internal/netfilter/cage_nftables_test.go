@@ -136,3 +136,62 @@ func TestMetaclashTemplate_SkipsCageDNSMark(t *testing.T) {
 		t.Fatalf("expected metaclash tproxy_prerouting to skip CageDNSMark 0x1a5")
 	}
 }
+
+func TestRenderCageNFT_QuarantineCutsEverythingButDHCPAndReplies(t *testing.T) {
+	rendered, err := RenderCageNFT(CageNftablesConfig{QuarantineIPs: []string{"192.168.1.50"}, QuarantineMACs: []string{"52:54:00:AA:BB:50", ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := rendered[strings.Index(rendered, "chain cage_prerouting_guard"):strings.Index(rendered, "chain cage_dns_redirect")]
+	last := -1
+	for _, rule := range []string{
+		"ether saddr @cage_quarantine_macs udp sport 68 udp dport 67 accept",
+		"ether saddr @cage_quarantine_macs ct direction reply accept",
+		"ip saddr @cage_quarantine_ips drop",
+		"ether saddr @cage_quarantine_macs drop",
+		"ct state established,related accept", // would let the VM's open connections continue
+	} {
+		at := strings.Index(guard, rule)
+		if at <= last {
+			t.Fatalf("rule %q missing or out of order:\n%s", rule, guard)
+		}
+		last = at
+	}
+	if !strings.Contains(rendered, "elements = { 192.168.1.50 }") || !strings.Contains(rendered, "elements = { 52:54:00:aa:bb:50 }") {
+		t.Fatalf("quarantined addresses missing:\n%s", rendered)
+	}
+}
+
+func TestRenderCageNFT_ForwardOnlyAcceptsRepliesFromVMs(t *testing.T) {
+	for _, mode := range []string{"tproxy", "tun"} {
+		rendered, err := RenderCageNFT(CageNftablesConfig{Mode: mode, AllVMIPs: []string{"192.168.1.50"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		forward := rendered[strings.Index(rendered, "chain cage_forward"):]
+		if strings.Contains(forward, "        ct state established,related accept") {
+			t.Fatalf("%s: connections opened by the VM could be routed out WAN:\n%s", mode, forward)
+		}
+		if tun := strings.Contains(forward, `oifname "Meta" ct state established,related accept`); tun != (mode == "tun") {
+			t.Fatalf("%s: unexpected TUN rule presence %v", mode, tun)
+		}
+	}
+}
+
+func TestCageNftables_ApplyReplacesTableInOneTransaction(t *testing.T) {
+	exec := &fakeCageNFTExecutor{hasNFT: true}
+	ctrl := NewCageNftables(exec)
+	for range 2 {
+		if err := ctrl.Apply(CageNftablesConfig{QuarantineIPs: []string{"192.168.1.50"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, call := range exec.calls {
+		if strings.HasPrefix(call, "nft delete") {
+			t.Fatalf("a separate delete leaves a gap without isolation: %v", exec.calls)
+		}
+	}
+	if !strings.HasPrefix(exec.lastStdin, "table inet clashforge_cage\ndelete table inet clashforge_cage\n") {
+		t.Fatalf("missing atomic replace prefix:\n%s", exec.lastStdin)
+	}
+}

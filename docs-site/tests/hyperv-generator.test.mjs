@@ -104,6 +104,39 @@ test("generateStartPs1 emits CRLF, PS5.1-safe syntax, real API paths, and safe s
   assert.ok(ps1.includes("$SubscriptionURL  = 'https://provider.example/sub?token=sec''ret&flag=1&x=$foo'"));
 });
 
+test("Wait-ClashForgeApi bounds every probe so a booting router cannot eat the wait budget", () => {
+  const ps1 = generateStartPs1(DEFAULT_HYPERV_CONFIG);
+  const body = (name) => {
+    const start = ps1.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${name} must exist`);
+    return ps1.slice(start, ps1.indexOf("\r\n}\r\n", start));
+  };
+
+  const tcp = body("Test-TcpPort");
+  assert.ok(tcp.includes("[int]$TimeoutMs = 1500"));
+  assert.ok(tcp.includes("$client.BeginConnect($TargetIp, $Port, $null, $null)"));
+  assert.ok(tcp.includes("AsyncWaitHandle.WaitOne($TimeoutMs, $false)"));
+
+  const health = body("Test-ClashForgeHealth");
+  assert.ok(health.includes("curl.exe") && health.includes("--max-time 3"));
+
+  // HTTP is only attempted once the port accepts connections
+  const wait = body("Wait-ClashForgeApi");
+  assert.ok(wait.includes("[int]$MaxWaitSec = 180"));
+  assert.ok(wait.includes("(Test-TcpPort -TargetIp $TargetIp -Port 7777) -and (Test-ClashForgeHealth"));
+  assert.equal(wait.includes("Invoke-WebRequest"), false);
+
+  assert.ok(ps1.includes("Wait-ClashForgeApi -TargetIp $LanIP -MaxWaitSec 180"));
+  assert.equal(/120 秒|MaxWaitSec 1[12]0/.test(ps1), false);
+});
+
+test("summary banner reports the router's own ports instead of hardcoded ones", () => {
+  const ps1 = generateStartPs1(DEFAULT_HYPERV_CONFIG);
+  assert.ok(ps1.includes("-Path '/api/v1/config' -TimeoutSec 10).ports"));
+  assert.ok(ps1.includes("HTTP ${activeTargetIP}:$($ports.http) | SOCKS5 ${activeTargetIP}:$($ports.socks) | Mixed ${activeTargetIP}:$($ports.mixed)"));
+  assert.equal(/:1789[013]/.test(ps1), false);
+});
+
 test("generateStartPs1 supports subscription redaction for UI preview", () => {
   const secret = "https://secret-provider.example/sub?token=topsecret123";
   const redacted = generateStartPs1(

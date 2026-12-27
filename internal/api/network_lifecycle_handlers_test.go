@@ -345,3 +345,20 @@ func TestConfigSaveRetainsActiveManager(t *testing.T) {
 		t.Fatalf("old TUN ownership lost: %s", data)
 	}
 }
+
+// coreOnPort builds a core manager whose control API is the given test server.
+func coreOnPort(t *testing.T, deps Dependencies, apiURL string) *core.CoreManager {
+	t.Helper()
+	port, err := strconv.Atoi(apiURL[strings.LastIndex(apiURL, ":")+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := core.NewManager(core.CoreManagerConfig{
+		Binary:     deps.Config.Core.Binary,
+		ConfigFile: filepath.Join(deps.Config.Core.RuntimeDir, "mihomo-config.yaml"),
+		HomeDir:    deps.Config.Core.DataDir,
+		APIPort:    port,
+	})
+	t.Cleanup(func() { _ = cm.Stop() })
+	return cm
+}

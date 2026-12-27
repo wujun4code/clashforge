@@ -143,6 +143,10 @@ func main() {
 		},
 	})
 
+	if err := cageManager.ProtectBeforeTakeover(); err != nil {
+		log.Warn().Err(err).Msg("install cage isolation before takeover failed")
+	}
+
 	recoveryMu := installStartupWatchdog(cfg, subManager, coreManager, nfManager, cageManager)
 
 	recoveryMu.Lock()
