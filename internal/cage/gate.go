@@ -476,6 +476,31 @@ func (g *EgressGate) CheckAll(ctx context.Context) []GateDeviceStatus {
 	return g.Statuses()
 }
 
+// CheckUntilOpen repeats CheckAll until every enabled device is open, the attempts
+// run out, or ctx ends. A freshly (re)started mihomo accepts and then resets
+// connections on its per-device listeners for a moment, so one early failure says
+// nothing about the device. Gates stay closed between attempts.
+func (g *EgressGate) CheckUntilOpen(ctx context.Context, attempts int, delay time.Duration) {
+	for i := 0; i < attempts; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		allOpen := true
+		for _, st := range g.CheckAll(ctx) {
+			if st.Enabled && st.State != config.CageGateOpen {
+				allOpen = false
+			}
+		}
+		if allOpen {
+			return
+		}
+	}
+}
+
 // Start launches the background lease expiration and periodic self-check loop.
 func (g *EgressGate) Start(ctx context.Context) {
 	g.mu.Lock()

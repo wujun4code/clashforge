@@ -120,11 +120,7 @@ func (m *CoreManager) startLocked(ctx context.Context) error {
 	// The caller context only scopes readiness waiting, not mihomo's lifetime.
 	// Using CommandContext here would kill the long-running child as soon as an
 	// HTTP request context is canceled or times out.
-	homeDir := m.cfg.HomeDir
-	if homeDir == "" {
-		homeDir = filepath.Dir(m.cfg.ConfigFile)
-	}
-	cmd := exec.Command(m.cfg.Binary, "-d", homeDir, "-f", m.cfg.ConfigFile)
+	cmd := exec.Command(m.cfg.Binary, "-d", m.homeDirFor(m.cfg.ConfigFile), "-f", m.cfg.ConfigFile)
 	cmd.Stdout = newCoreLogWriter("stdout")
 	cmd.Stderr = newCoreLogWriter("stderr")
 	if err := cmd.Start(); err != nil {
@@ -231,6 +227,27 @@ func (m *CoreManager) Restart(ctx context.Context) error {
 	return m.startLocked(ctx)
 }
 
+// homeDirFor returns the -d directory for configFile: HomeDir, where the geodata
+// lives, or the config's own directory when HomeDir is unset.
+func (m *CoreManager) homeDirFor(configFile string) string {
+	if m.cfg.HomeDir != "" {
+		return m.cfg.HomeDir
+	}
+	return filepath.Dir(configFile)
+}
+
+// ValidateConfig runs `mihomo -t` against configFile with the same home directory
+// the running core uses, so GEOIP/GEOSITE rules find the preinstalled geodata
+// instead of trying to download it. It does not touch the running core.
+func (m *CoreManager) ValidateConfig(configFile string) error {
+	out, err := exec.Command(m.cfg.Binary, "-t", "-d", m.homeDirFor(configFile), "-f", configFile).CombinedOutput()
+	if err != nil {
+		log.Error().Err(err).Str("output", string(out)).Msg("core: ⚠️ mihomo 配置验证失败！配置未生效，当前运行配置继续使用")
+		return fmt.Errorf("config validation failed: %s", string(out))
+	}
+	return nil
+}
+
 func (m *CoreManager) Reload(configFile string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -238,10 +255,8 @@ func (m *CoreManager) Reload(configFile string) error {
 		return ErrNotRunning
 	}
 	log.Info().Str("config_file", configFile).Msg("core: 开始重新加载 mihomo 配置")
-	out, err := exec.Command(m.cfg.Binary, "-t", "-d", filepath.Dir(configFile), "-f", configFile).CombinedOutput()
-	if err != nil {
-		log.Error().Err(err).Str("output", string(out)).Msg("core: ⚠️ mihomo 配置验证失败！配置未生效，当前运行配置继续使用")
-		return fmt.Errorf("config validation failed: %s", string(out))
+	if err := m.ValidateConfig(configFile); err != nil {
+		return err
 	}
 
 	// mihomo's PUT /configs enforces that `path` is a subpath of its home

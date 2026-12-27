@@ -420,6 +420,7 @@ export interface CageSaveResponse {
   dns_gate_warning?: string
   config_generated?: boolean
   core_reloaded?: boolean
+  core_restarted?: boolean
   preview_rules?: string[]
   warning?: string
 }

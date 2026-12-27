@@ -3,13 +3,19 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
+	"os"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wujun4code/clashforge/internal/cage"
 	"github.com/wujun4code/clashforge/internal/config"
 	"github.com/wujun4code/clashforge/internal/core"
+	"gopkg.in/yaml.v3"
 )
 
 type cageDevicesRequest struct {
@@ -62,7 +68,7 @@ func handlePutCageDevices(deps Dependencies) http.HandlerFunc {
 		var syncRes cage.SyncResult
 		var err error
 		if deps.CageManager != nil {
-			syncRes, err = deps.CageManager.ReplaceDevices(r.Context(), req.Devices)
+			syncRes, err = deps.CageManager.ReplaceDevicesDeferCheck(r.Context(), req.Devices)
 			if err != nil {
 				Err(w, http.StatusBadRequest, "CAGE_SAVE_FAILED", err.Error())
 				return
@@ -76,23 +82,45 @@ func handlePutCageDevices(deps Dependencies) http.HandlerFunc {
 			syncRes.Devices = loaded
 		}
 
-		// Regenerate runtime mihomo config and hot-reload core when running so
-		// per-Cage proxy-groups, top rules, and isolated loopback listeners take effect.
+		// Regenerate the runtime mihomo config and apply it to a running core so
+		// per-Cage proxy-groups, top rules, and isolated loopback listeners take
+		// effect. mihomo's hot reload does not reliably bind new listeners, so a
+		// change to them restarts the core instead.
 		generated := false
 		coreReloaded := false
+		coreRestarted := false
 		var genWarning string
 		if deps.SubManager != nil {
+			running := deps.Core != nil && deps.Core.Status().State == core.StateRunning
+			configFile := ""
+			var oldListeners map[string]map[string]any
+			if running {
+				configFile = deps.Core.Status().ConfigFile
+				oldListeners = readConfigListeners(configFile)
+			}
 			var genErr error
 			generated, genErr = generateMihomoConfig(deps)
-			if genErr != nil {
+			switch {
+			case genErr != nil:
 				genWarning = genErr.Error()
-			} else if generated && deps.Core != nil && deps.Core.Status().State == core.StateRunning {
-				if reloadErr := deps.Core.Reload(deps.Core.Status().ConfigFile); reloadErr != nil {
-					genWarning = "Cage 配置已生成，但热加载 mihomo 失败（listeners 变更通常需重启内核）: " + reloadErr.Error()
+			case !generated || !running:
+			case reflect.DeepEqual(oldListeners, readConfigListeners(configFile)) && cageListenersBound(syncRes.Devices):
+				if reloadErr := deps.Core.Reload(configFile); reloadErr != nil {
+					genWarning = "Cage 配置已生成，但热加载 mihomo 失败: " + reloadErr.Error()
 				} else {
 					coreReloaded = true
 				}
+			default:
+				if restartErr := restartCoreForListeners(r.Context(), deps, configFile); restartErr != nil {
+					genWarning = "Cage 配置已生成，但重启 mihomo 失败: " + restartErr.Error()
+				} else {
+					coreRestarted = true
+				}
 			}
+		}
+		// A successful restart has already started the check once takeover was back.
+		if deps.CageManager != nil && !coreRestarted {
+			deps.CageManager.StartCheck()
 		}
 
 		resp := map[string]interface{}{
@@ -107,6 +135,7 @@ func handlePutCageDevices(deps Dependencies) http.HandlerFunc {
 			"dns_gate_warning": syncRes.DNSGateWarning,
 			"config_generated": generated,
 			"core_reloaded":    coreReloaded,
+			"core_restarted":   coreRestarted,
 			"preview_rules":    config.BuildCagePreviewRules(syncRes.Devices),
 		}
 		if genWarning != "" {
@@ -114,6 +143,59 @@ func handlePutCageDevices(deps Dependencies) http.HandlerFunc {
 		}
 		JSON(w, http.StatusOK, resp)
 	}
+}
+
+// readConfigListeners returns the `listeners:` section of a generated mihomo config
+// keyed by name, since their order follows device IPs and carries no meaning.
+func readConfigListeners(path string) map[string]map[string]any {
+	listeners := map[string]map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return listeners
+	}
+	var doc struct {
+		Listeners []map[string]any `yaml:"listeners"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return listeners
+	}
+	for _, l := range doc.Listeners {
+		name, _ := l["name"].(string)
+		listeners[name] = l
+	}
+	return listeners
+}
+
+// cageListenersBound reports whether the running core accepts connections on every
+// enabled device's listener. The config on disk can be ahead of the core, for example
+// after an earlier save was rejected by validation, so comparing files is not enough.
+func cageListenersBound(devices []config.CageDevice) bool {
+	for _, d := range config.EnabledCageDevices(devices) {
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(d.ListenerPort)), time.Second)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+	}
+	return true
+}
+
+// restartCoreForListeners validates the new config while the old core still serves
+// traffic, then follows the same restart path as POST /core/restart.
+func restartCoreForListeners(parent context.Context, deps Dependencies, configFile string) error {
+	if err := deps.Core.ValidateConfig(configFile); err != nil {
+		return err
+	}
+	// Once begun, a restart must not be abandoned halfway because the client left.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+	defer cancel()
+	if _, err := startConfiguredCore(ctx, deps); err != nil {
+		return err
+	}
+	if _, warnings := applyConfiguredStartupTakeover(deps); len(warnings) > 0 {
+		return errors.New(strings.Join(warnings, "; "))
+	}
+	return nil
 }
 
 func handleCageCheck(deps Dependencies) http.HandlerFunc {

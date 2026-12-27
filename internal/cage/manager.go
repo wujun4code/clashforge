@@ -46,7 +46,17 @@ type Manager struct {
 	gate     *EgressGate
 	devices  []config.CageDevice
 	started  bool
+
+	// Latest background check started by StartCheck.
+	checkCancel context.CancelFunc
+	checkDone   chan struct{}
 }
+
+const (
+	gateCheckBudget     = 20 * time.Second
+	gateCheckAttempts   = 6
+	gateCheckRetryDelay = time.Second
+)
 
 // NewManager initializes a Cage Manager and loads persisted Cage devices.
 func NewManager(opts ManagerOptions) *Manager {
@@ -129,8 +139,15 @@ func (m *Manager) Start(ctx context.Context) error {
 func (m *Manager) Stop() error {
 	m.mu.Lock()
 	m.started = false
+	if m.checkCancel != nil {
+		m.checkCancel()
+	}
+	checkDone := m.checkDone
 	m.mu.Unlock()
 
+	if checkDone != nil {
+		<-checkDone // it persists gate state, which must not happen after Stop
+	}
 	m.gate.Stop()
 	return m.dnsGate.Stop()
 }
@@ -166,8 +183,20 @@ func (m *Manager) FirewallApplied() bool {
 }
 
 // ReplaceDevices validates, persists, and synchronizes a full Cage device list
-// across OpenWrt static DHCP, Cage DNS Gate, nftables, and EgressGate.
+// across OpenWrt static DHCP, Cage DNS Gate, nftables, and EgressGate, then starts
+// a background EgressGate check.
 func (m *Manager) ReplaceDevices(ctx context.Context, devices []config.CageDevice) (SyncResult, error) {
+	res, err := m.ReplaceDevicesDeferCheck(ctx, devices)
+	if err == nil {
+		m.StartCheck()
+	}
+	return res, err
+}
+
+// ReplaceDevicesDeferCheck is ReplaceDevices without the check. Callers that still
+// have to load the new mihomo config use it and call StartCheck afterwards, so no
+// gate is judged against the outgoing core. Changed devices stay closed until then.
+func (m *Manager) ReplaceDevicesDeferCheck(ctx context.Context, devices []config.CageDevice) (SyncResult, error) {
 	normalized, err := config.NormalizeCageDevices(devices)
 	if err != nil {
 		return SyncResult{}, err
@@ -207,7 +236,32 @@ func (m *Manager) ReplaceDevices(ctx context.Context, devices []config.CageDevic
 		}
 	}
 
-	return m.SyncRuntime(ctx, true)
+	return m.SyncRuntime(ctx, false)
+}
+
+// StartCheck runs an EgressGate self-check in the background. It supersedes a check
+// already in progress and waits for that one to end, so a stale failure can never
+// overwrite the newer result.
+func (m *Manager) StartCheck() {
+	ctx, cancel := context.WithTimeout(context.Background(), gateCheckBudget)
+	done := make(chan struct{})
+
+	m.mu.Lock()
+	previous := m.checkDone
+	if m.checkCancel != nil {
+		m.checkCancel()
+	}
+	m.checkCancel, m.checkDone = cancel, done
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		defer cancel()
+		if previous != nil {
+			<-previous
+		}
+		m.gate.CheckUntilOpen(ctx, gateCheckAttempts, gateCheckRetryDelay)
+	}()
 }
 
 // SyncRuntime reconciles OpenWrt static DHCP, Cage DNS Gate, nftables, and
@@ -300,11 +354,7 @@ func (m *Manager) SyncRuntime(ctx context.Context, triggerCheck bool) (SyncResul
 
 	// 5. Optionally trigger immediate EgressGate self-check in background.
 	if triggerCheck && len(enabled) > 0 {
-		go func() {
-			checkCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			m.gate.CheckAll(checkCtx)
-		}()
+		m.StartCheck()
 	}
 
 	res.Devices = m.ListDevices()
