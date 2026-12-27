@@ -55,6 +55,10 @@ type CageNftablesConfig struct {
 	AllVMIPs      []string
 	OpenVMIPs     []string
 	AllVMMACs     []string
+	// Quarantined addresses just left Cage mode and get no egress at all until the
+	// VM behind them has had time to notice; see cage.Manager.
+	QuarantineIPs  []string
+	QuarantineMACs []string
 }
 
 // CageNftables manages the dedicated fail-closed `table inet clashforge_cage`
@@ -92,6 +96,16 @@ table inet clashforge_cage {
 {{ if .AllVMMACs }}        elements = { {{ .AllVMMACs }} }
 {{ end }}    }
 
+    set cage_quarantine_ips {
+        type ipv4_addr
+{{ if .QuarantineIPs }}        elements = { {{ .QuarantineIPs }} }
+{{ end }}    }
+
+    set cage_quarantine_macs {
+        type ether_addr
+{{ if .QuarantineMACs }}        elements = { {{ .QuarantineMACs }} }
+{{ end }}    }
+
     set cage_private_ipv4 {
         type ipv4_addr
         flags interval
@@ -107,6 +121,14 @@ table inet clashforge_cage {
     # Runs before metaclash tproxy_prerouting (mangle = -150).
     chain cage_prerouting_guard {
         type filter hook prerouting priority mangle - 10; policy accept;
+        # Quarantine: devices that just left Cage mode may renew DHCP and answer inbound SSH, nothing
+        # else. This precedes the established rule so their open connections are cut too.
+        ip saddr @cage_quarantine_ips udp sport 68 udp dport 67 accept
+        ether saddr @cage_quarantine_macs udp sport 68 udp dport 67 accept
+        ip saddr @cage_quarantine_ips ct direction reply accept
+        ether saddr @cage_quarantine_macs ct direction reply accept
+        ip saddr @cage_quarantine_ips drop
+        ether saddr @cage_quarantine_macs drop
         # Allow return packets for host-initiated SSH/VNC into the VM.
         ct state established,related accept
         # Drop all IPv6 originating from Cage VMs (matched by MAC).
@@ -146,9 +168,11 @@ table inet clashforge_cage {
     # Unidirectional LAN isolation + protocol convergence + True Fail-Closed WAN drop.
     chain cage_forward {
         type filter hook forward priority filter - 10; policy accept;
-        # Allow host -> VM SSH/VNC/RDP return packets.
-        ct state established,related accept
-        # Drop all IPv6 forwarding from Cage VMs.
+        # Allow host -> VM SSH/VNC/RDP return packets. Connections the VM opened itself do not qualify:
+        # they belong to mihomo, and once TProxy rules are gone they would be routed straight out WAN.
+        ip saddr @cage_vms_all ct state established,related ct direction reply accept
+{{ if .AllowTUNForward }}        ip saddr @cage_vms_all oifname "{{ .TunDevice }}" ct state established,related accept
+{{ end }}        # Drop all IPv6 forwarding from Cage VMs.
         meta nfproto ipv6 ether saddr @cage_macs_all drop
         # Unidirectional LAN isolation: Cage VMs cannot initiate traffic to RFC1918/CGNAT/link-local hosts.
         ip saddr @cage_vms_all ip daddr @cage_private_ipv4 drop
@@ -193,6 +217,8 @@ func RenderCageNFT(cfg CageNftablesConfig) (string, error) {
 		AllVMIPs            string
 		OpenVMIPs           string
 		AllVMMACs           string
+		QuarantineIPs       string
+		QuarantineMACs      string
 		BlockedMgmtTCPPorts string
 		WANInterface        string
 		AllowTUNForward     bool
@@ -204,6 +230,8 @@ func RenderCageNFT(cfg CageNftablesConfig) (string, error) {
 		AllVMIPs:            strings.Join(allIPs, ", "),
 		OpenVMIPs:           strings.Join(openIPs, ", "),
 		AllVMMACs:           strings.Join(allMACs, ", "),
+		QuarantineIPs:       strings.Join(sanitizeIPv4List(cfg.QuarantineIPs), ", "),
+		QuarantineMACs:      strings.Join(sanitizeMACList(cfg.QuarantineMACs), ", "),
 		BlockedMgmtTCPPorts: buildBlockedMgmtPorts(cfg.UIPort, cfg.MihomoAPIPort, cfg.SharedDNSPort),
 		WANInterface:        wanIface,
 		AllowTUNForward:     allowTUN,
@@ -221,7 +249,7 @@ func RenderCageNFT(cfg CageNftablesConfig) (string, error) {
 // If cfg.AllVMIPs is empty, it cleans up the Cage table so non-Cage installations carry zero overhead.
 func (c *CageNftables) Apply(cfg CageNftablesConfig) error {
 	allIPs := sanitizeIPv4List(cfg.AllVMIPs)
-	if len(allIPs) == 0 {
+	if len(allIPs)+len(sanitizeIPv4List(cfg.QuarantineIPs))+len(sanitizeMACList(cfg.QuarantineMACs)) == 0 {
 		return c.Cleanup()
 	}
 
@@ -242,15 +270,14 @@ func (c *CageNftables) Apply(cfg CageNftablesConfig) error {
 		_ = c.exec.Modprobe(mod)
 	}
 
-	// Delete previous table (ignore not-found) before applying new ruleset.
-	if out, err := c.exec.RunNFT("", "delete", "table", "inet", CageNFTTableName); err != nil {
-		s := string(out)
-		if !isNFTNotFound(s) {
-			return fmt.Errorf("cage nft cleanup before apply: %w: %s", err, strings.TrimSpace(s))
+	// Replace the table in one transaction: there is never a moment without the
+	// isolation rules, and a rejected ruleset leaves the previous one in force.
+	// The leading declaration keeps the delete valid when no table exists yet.
+	replace := fmt.Sprintf("table inet %[1]s\ndelete table inet %[1]s\n%[2]s", CageNFTTableName, rendered)
+	if out, err := c.exec.RunNFT(replace, "-f", "-"); err != nil {
+		if c.applied {
+			_, _ = c.exec.RunNFT("flush set inet "+CageNFTTableName+" cage_vms_open\n", "-f", "-")
 		}
-	}
-
-	if out, err := c.exec.RunNFT(rendered, "-f", "-"); err != nil {
 		c.applied = false
 		return fmt.Errorf("cage nft apply: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -260,6 +287,7 @@ func (c *CageNftables) Apply(cfg CageNftablesConfig) error {
 	log.Info().
 		Int("all_vms", len(allIPs)).
 		Int("open_vms", len(sanitizeIPv4List(cfg.OpenVMIPs))).
+		Int("quarantined", len(sanitizeIPv4List(cfg.QuarantineIPs))).
 		Int("cage_dns_port", cfg.CageDNSPort).
 		Msg("netfilter/cage: table inet clashforge_cage 隔离规则已应用 ✓")
 	return nil

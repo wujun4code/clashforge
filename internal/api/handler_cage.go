@@ -50,6 +50,7 @@ func handleGetCageDevices(deps Dependencies) http.HandlerFunc {
 			"dns_gate":         deps.CageManager.DNSGateStats(),
 			"firewall_applied": deps.CageManager.FirewallApplied(),
 			"cage_dns_port":    deps.Config.Ports.EffectiveCageDNS(),
+			"quarantine":       deps.CageManager.Quarantine(),
 		})
 	}
 }
@@ -136,6 +137,7 @@ func handlePutCageDevices(deps Dependencies) http.HandlerFunc {
 			"config_generated": generated,
 			"core_reloaded":    coreReloaded,
 			"core_restarted":   coreRestarted,
+			"quarantine":       syncRes.Quarantine,
 			"preview_rules":    config.BuildCagePreviewRules(syncRes.Devices),
 		}
 		if genWarning != "" {

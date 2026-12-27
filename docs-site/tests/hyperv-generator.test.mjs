@@ -130,6 +130,13 @@ test("Wait-ClashForgeApi bounds every probe so a booting router cannot eat the w
   assert.equal(/120 秒|MaxWaitSec 1[12]0/.test(ps1), false);
 });
 
+test("summary banner reports the router's own ports instead of hardcoded ones", () => {
+  const ps1 = generateStartPs1(DEFAULT_HYPERV_CONFIG);
+  assert.ok(ps1.includes("-Path '/api/v1/config' -TimeoutSec 10).ports"));
+  assert.ok(ps1.includes("HTTP ${activeTargetIP}:$($ports.http) | SOCKS5 ${activeTargetIP}:$($ports.socks) | Mixed ${activeTargetIP}:$($ports.mixed)"));
+  assert.equal(/:1789[013]/.test(ps1), false);
+});
+
 test("generateStartPs1 supports subscription redaction for UI preview", () => {
   const secret = "https://secret-provider.example/sub?token=topsecret123";
   const redacted = generateStartPs1(
