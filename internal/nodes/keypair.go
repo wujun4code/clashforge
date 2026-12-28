@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 // KeyPair holds the router's SSH key pair used to authenticate to managed servers.
@@ -34,7 +36,7 @@ func LoadOrGenerateKeyPair(dataDir string) (*KeyPair, error) {
 	legacyPath := "/root/.ssh/" + keyFilename
 	if _, err := os.Stat(privPath); os.IsNotExist(err) {
 		if data, err := os.ReadFile(legacyPath); err == nil {
-			if writeErr := os.WriteFile(privPath, data, 0o600); writeErr == nil {
+			if writeErr := atomicfile.WriteFile(privPath, data, 0o600); writeErr == nil {
 				_ = os.Remove(legacyPath)
 			}
 		}
@@ -81,7 +83,7 @@ func LoadOrGenerateKeyPair(dataDir string) (*KeyPair, error) {
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(privPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		if err := atomicfile.WriteFile(privPath, pem.EncodeToMemory(block), 0o600); err != nil {
 			return nil, fmt.Errorf("write SSH private key: %w", err)
 		}
 	}

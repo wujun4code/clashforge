@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 	"github.com/wujun4code/clashforge/internal/config"
 	"github.com/wujun4code/clashforge/internal/runtimecfg"
 )
@@ -134,7 +135,7 @@ func handleUpdateOverrides(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		path := deps.Config.Core.DataDir + "/overrides.yaml"
-		if err := os.WriteFile(path, []byte(body.Content), 0o644); err != nil {
+		if err := atomicfile.WriteFile(path, []byte(body.Content), 0o644); err != nil {
 			Err(w, http.StatusInternalServerError, "CONFIG_WRITE_FAILED", err.Error())
 			return
 		}

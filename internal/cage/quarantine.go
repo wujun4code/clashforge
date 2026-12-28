@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 	"github.com/wujun4code/clashforge/internal/config"
 )
 
@@ -106,11 +107,7 @@ func saveQuarantine(path string, list []QuarantinedAddress) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.WriteFile(path, data, 0o600)
 }
 
 // Quarantine lists the addresses currently cut off after leaving Cage mode.

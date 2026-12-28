@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 // Manager handles all subscription operations.
@@ -93,34 +96,20 @@ func (m *Manager) Save() error {
 func (m *Manager) saveLocked() error {
 	// Only save URL-based config subscriptions (never static/imported).
 	path := filepath.Join(m.dataDir, "subscriptions.toml")
-	f, err := os.CreateTemp(filepath.Dir(path), ".subscriptions-*.toml")
-	if err != nil {
+	return writeTOML(path, m.list)
+}
+
+func writeTOML(path string, list SubscriptionList) error {
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(list); err != nil {
 		return err
 	}
-	tmp := f.Name()
-	if err := toml.NewEncoder(f).Encode(m.list); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	f.Close()
-	return os.Rename(tmp, path)
+	return atomicfile.WriteFile(path, buf.Bytes(), 0o600)
 }
 
 func (m *Manager) saveImportsLocked() error {
 	path := filepath.Join(m.dataDir, "node_imports.toml")
-	f, err := os.CreateTemp(filepath.Dir(path), ".node_imports-*.toml")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if err := toml.NewEncoder(f).Encode(m.imports); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	f.Close()
-	return os.Rename(tmp, path)
+	return writeTOML(path, m.imports)
 }
 
 // GetAll returns URL-based config subscriptions only (never imported node sets).
@@ -369,13 +358,13 @@ func (m *Manager) ImportStatic(content string) (string, int, []ProxyNode, error)
 	if err != nil {
 		return "", 0, nil, err
 	}
-	if err := os.WriteFile(filepath.Join(cacheDir, id+".json"), data, 0o644); err != nil {
+	if err := atomicfile.WriteFile(filepath.Join(cacheDir, id+".json"), data, 0o644); err != nil {
 		return "", 0, nil, err
 	}
 	// Always persist raw YAML for static subscriptions so users can view and edit
 	// the original content regardless of whether it is a full Clash map or a bare
 	// proxy list (sequence).
-	_ = os.WriteFile(filepath.Join(cacheDir, id+".raw.yaml"), []byte(content), 0o644)
+	_ = atomicfile.WriteFile(filepath.Join(cacheDir, id+".raw.yaml"), []byte(content), 0o644)
 
 	m.mu.Lock()
 	m.imports.Subscriptions = append(m.imports.Subscriptions, sub)
@@ -416,11 +405,11 @@ func (m *Manager) UpdateStaticContent(id string, content string) (int, []ProxyNo
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := os.WriteFile(filepath.Join(m.dataDir, "cache", id+".json"), data, 0o644); err != nil {
+	if err := atomicfile.WriteFile(filepath.Join(m.dataDir, "cache", id+".json"), data, 0o644); err != nil {
 		return 0, nil, err
 	}
 	// Always persist raw YAML so the edit modal can reload the content.
-	_ = os.WriteFile(filepath.Join(cacheDir, id+".raw.yaml"), []byte(content), 0o644)
+	_ = atomicfile.WriteFile(filepath.Join(cacheDir, id+".raw.yaml"), []byte(content), 0o644)
 	return len(nodes), nodes, nil
 }
 

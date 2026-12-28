@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 // persistedNode is the on-disk representation (secrets stored as encrypted hex).
@@ -175,7 +177,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.filePath, out, 0o600)
+	return atomicfile.WriteFile(s.filePath, out, 0o600)
 }
 
 func toPersisted(n *WorkerNode) persistedNode {
@@ -224,7 +226,7 @@ func loadOrGenerateKey(path string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, key, 0o600); err != nil {
+	if err := atomicfile.WriteFile(path, key, 0o600); err != nil {
 		return nil, err
 	}
 	return key, nil

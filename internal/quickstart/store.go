@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 // Store persists deploy state records to a JSON file.
@@ -100,5 +102,5 @@ func (s *Store) save() error {
 		return err
 	}
 	path := filepath.Join(s.dir, "deploys.json")
-	return os.WriteFile(path, data, 0o600)
+	return atomicfile.WriteFile(path, data, 0o600)
 }
