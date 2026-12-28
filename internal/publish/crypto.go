@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 func loadOrGenerateKey(path string) ([]byte, error) {
@@ -23,7 +25,7 @@ func loadOrGenerateKey(path string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, key, 0o600); err != nil {
+	if err := atomicfile.WriteFile(path, key, 0o600); err != nil {
 		return nil, err
 	}
 	return key, nil

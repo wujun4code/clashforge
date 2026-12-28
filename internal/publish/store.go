@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 type workerConfigFile struct {
@@ -149,21 +151,7 @@ func (s *Store) saveWorkerConfigsLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.configsPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir worker configs dir: %w", err)
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.configsPath), ".publish-worker-configs-*.json")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, s.configsPath)
+	return atomicfile.WriteFile(s.configsPath, data, 0o600)
 }
 
 func (s *Store) savePublishRecordsLocked() error {
@@ -182,21 +170,7 @@ func (s *Store) savePublishRecordsLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.recordsPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir publish records dir: %w", err)
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.recordsPath), ".publish-records-*.json")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, s.recordsPath)
+	return atomicfile.WriteFile(s.recordsPath, data, 0o600)
 }
 
 func (s *Store) ListWorkerConfigs() []WorkerConfigView {
@@ -466,21 +440,7 @@ func (s *Store) saveRuleSetsLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.rulesetsPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir rule sets dir: %w", err)
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.rulesetsPath), ".publish-rulesets-*.json")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, s.rulesetsPath)
+	return atomicfile.WriteFile(s.rulesetsPath, data, 0o600)
 }
 
 func (s *Store) ListRuleSets() []RuleSet {

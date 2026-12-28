@@ -8,11 +8,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 	"github.com/wujun4code/clashforge/internal/config"
 	"github.com/wujun4code/clashforge/internal/core"
 	"github.com/wujun4code/clashforge/internal/dns"
@@ -209,7 +209,7 @@ func setActiveSubscriptionSource(dataDir, subID, subName string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dataDir, "active_source.json"), body, 0o644)
+	return atomicfile.WriteFile(filepath.Join(dataDir, "active_source.json"), body, 0o644)
 }
 
 // collectAllNodes gathers proxy nodes from all enabled subscriptions and imports.

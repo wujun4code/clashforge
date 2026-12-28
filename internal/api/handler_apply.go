@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 	"github.com/wujun4code/clashforge/internal/config"
 
 	"github.com/wujun4code/clashforge/internal/dns"
@@ -163,7 +164,7 @@ func saveApplyYAMLSource(deps Dependencies, content string) (string, error) {
 		}
 	}
 	filename := nextPastedFilename(dir)
-	if err := os.WriteFile(filepath.Join(dir, filename), []byte(content), 0o644); err != nil {
+	if err := atomicfile.WriteFile(filepath.Join(dir, filename), []byte(content), 0o644); err != nil {
 		return "", fmt.Errorf("write source: %w", err)
 	}
 	return filename, nil
@@ -296,7 +297,7 @@ func handleCoreApply(deps Dependencies) http.HandlerFunc {
 				emitDone(false, err.Error())
 				return
 			}
-			if err := os.WriteFile(overridesPath, []byte(merged), 0o644); err != nil {
+			if err := atomicfile.WriteFile(overridesPath, []byte(merged), 0o644); err != nil {
 				emitStep("source", "error", "写入 overrides.yaml 失败", err.Error())
 				emitDone(false, err.Error())
 				return
@@ -341,7 +342,7 @@ func handleCoreApply(deps Dependencies) http.HandlerFunc {
 				return
 			}
 			// Subscription content is managed by SubManager; write baseline-only overrides.
-			if err := os.WriteFile(overridesPath, []byte(applyBaselineOverridesYAML), 0o644); err != nil {
+			if err := atomicfile.WriteFile(overridesPath, []byte(applyBaselineOverridesYAML), 0o644); err != nil {
 				emitStep("source", "error", "写入 overrides.yaml 失败", err.Error())
 				emitDone(false, err.Error())
 				return
@@ -372,7 +373,7 @@ func handleCoreApply(deps Dependencies) http.HandlerFunc {
 				emitDone(false, err.Error())
 				return
 			}
-			if err := os.WriteFile(overridesPath, []byte(merged), 0o644); err != nil {
+			if err := atomicfile.WriteFile(overridesPath, []byte(merged), 0o644); err != nil {
 				emitStep("source", "error", "写入 overrides.yaml 失败", err.Error())
 				emitDone(false, err.Error())
 				return

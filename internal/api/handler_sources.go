@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 	"github.com/wujun4code/clashforge/internal/config"
 )
 
@@ -55,7 +56,7 @@ func writeActiveSource(dataDir string, as ActiveSource) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(activeSourceFilePath(dataDir), data, 0o644)
+	return atomicfile.WriteFile(activeSourceFilePath(dataDir), data, 0o644)
 }
 
 // nextPastedFilename returns "YYYYMMDD_vN.yaml" with N auto-incremented.
@@ -202,7 +203,7 @@ func handleSaveSource(deps Dependencies) http.HandlerFunc {
 		}
 
 		path := filepath.Join(dir, filename)
-		if err := os.WriteFile(path, []byte(body.Content), 0o644); err != nil {
+		if err := atomicfile.WriteFile(path, []byte(body.Content), 0o644); err != nil {
 			Err(w, http.StatusInternalServerError, "WRITE_FAILED", err.Error())
 			return
 		}

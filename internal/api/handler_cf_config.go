@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 // CFConfig is the Cloudflare credential set persisted to /etc/metaclash/cf-config.json.
@@ -53,7 +55,7 @@ func handlePutCFConfig(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		path := cfConfigPath(deps.Config.Core.DataDir)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+		if err := atomicfile.WriteFile(path, data, 0o600); err != nil {
 			Err(w, http.StatusInternalServerError, "internal", "write cf-config: "+err.Error())
 			return
 		}

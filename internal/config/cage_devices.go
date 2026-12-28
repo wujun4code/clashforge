@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/wujun4code/clashforge/internal/atomicfile"
 )
 
 const (
@@ -243,23 +245,8 @@ func SaveCageDevices(path string, devices []CageDevice) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create cage devices dir: %w", err)
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".cage-devices-*.json")
-	if err != nil {
-		return fmt.Errorf("create temp cage devices: %w", err)
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write temp cage devices: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("close temp cage devices: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("replace cage devices: %w", err)
+	if err := atomicfile.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("write cage devices: %w", err)
 	}
 	return nil
 }
